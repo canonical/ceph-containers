@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Produce release assets from the digest that actually passed smoke testing.
+set -euo pipefail
+image=${1:?expected registry image by digest}
+out=${2:?expected output directory}
+[[ $image =~ @sha256:[0-9a-f]{64}$ ]]
+mkdir -p "$out"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+version=1.57.2
+curl --fail --location --silent --show-error --retry 2 --max-time 180 \
+    "https://github.com/anchore/syft/releases/download/v$version/syft_${version}_linux_amd64.tar.gz" -o "$work/syft.tar.gz"
+(cd "$work" && echo 'ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b  syft.tar.gz' | sha256sum -c - && tar -xzf syft.tar.gz syft)
+SYFT_CHECK_FOR_APP_UPDATE=false "$work/syft" scan "registry:$image" -o "spdx-json=$out/sbom.spdx.json"
+jq -e '.spdxVersion and (.packages | length > 0)' "$out/sbom.spdx.json" >/dev/null
+
+# Do not discard epochs or distro revisions. Dump installed packages only.
+docker run --rm --entrypoint dpkg-query "$image" -W \
+    '-f=${db:Status-Status}\t${Package}\t${Version}\t${Architecture}\n' \
+    | awk -F '\t' '$1=="installed" {print $2 "\t" $3 "\t" $4}' | LC_ALL=C sort > "$work/debs"
+grep -q '^ceph-common[[:space:]]' "$work/debs"
+grep -q '^libssl[^[:space:]]*[[:space:]]' "$work/debs"
+{ printf 'package\tversion\tarchitecture\n'; cat "$work/debs"; } > "$out/packages.tsv"
+
+# The Go-built kubectl isn't owned by any deb. Export its actual installed
+# bytes and read embedded Go build information rather than guessing a version.
+kubectl=$(docker run --rm --entrypoint sh "$image" -ec 'command -v kubectl')
+[[ $kubectl == /* ]]
+docker run --rm --entrypoint cat "$image" "$kubectl" > "$work/kubectl"
+{
+    printf 'path: %s\nsha256: ' "$kubectl"
+    sha256sum "$work/kubectl" | cut -d' ' -f1
+    (cd "$work" && go version -m kubectl)
+} > "$out/kubectl.txt"
+grep -q 'k8s.io/kubectl' "$out/kubectl.txt"

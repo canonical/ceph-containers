@@ -8,15 +8,26 @@ on:
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
 
+concurrency:
+  group: ceph-edge-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release_to_registry:
     name: Release Ceph Rocks Edge to GHCR
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')
     runs-on: ubuntu-22.04
+    outputs:
+      revision: ${{ steps.revision.outputs.tag }}
+      digest: ${{ steps.revision.outputs.digest }}
+      version: ${{ steps.versioning.outputs.ceph_version }}
+      inventory: ${{ steps.assets.outputs.artifact-id }}
     permissions:
+      contents: read
       packages: write
     steps:
       - name: Check out the repo
-        uses: actions/checkout@v3
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 
       - name: Setup LXD
         uses: canonical/setup-lxd@v0.1.1
@@ -50,18 +61,24 @@ jobs:
             echo "::error::Could not determine ceph-common version; see the Rockcraft logs"
             exit 1
           fi
-          CEPH_VER=$(cut -d'-' -f1 <<< "$PKG_VER")
+          if [[ $GITHUB_REF == refs/heads/main ]]; then
+            CEPH_VER=$(bash scripts/tentacle-version "$PKG_VER")
+          else
+            CEPH_VER=$(cut -d'-' -f1 <<< "$PKG_VER")
+          fi
+          echo "package_version=$PKG_VER" >> "$GITHUB_OUTPUT"
           sed -i "/version/c\version: $CEPH_VER" rockcraft.yaml
           echo "ceph_version=$CEPH_VER" >> "$GITHUB_OUTPUT"
 
       - name: login to GitHub Container Registry
-        uses: docker/login-action@v1
+        uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef # v3.6.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract metadata (tags, labels) for Docker
+      - name: Extract legacy stable branch edge tags
+        if: github.ref != 'refs/heads/main'
         id: meta
         uses: docker/metadata-action@98669ae865ea3cffbcbaa878cf57c20bbf1c6c38
         with:
@@ -70,8 +87,6 @@ jobs:
             type=raw,value=quincy-edge,enable=${{ startsWith(steps.versioning.outputs.ceph_version, '17') }}
             type=raw,value=reef-edge,enable=${{ startsWith(steps.versioning.outputs.ceph_version, '18') }}
             type=raw,value=squid-edge,enable=${{ startsWith(steps.versioning.outputs.ceph_version, '19') }}
-            type=raw,value=tentacle-edge,enable=${{ startsWith(steps.versioning.outputs.ceph_version, '20') }}
-            type=raw,value=dev-edge,enable=${{ github.ref == format('refs/heads/{0}', 'main') }}
 
       - name: Prepare Rock
         uses: canonical/craft-actions/rockcraft-pack@main
@@ -81,7 +96,53 @@ jobs:
       - name: Add cephadm image label
         run: scripts/add-oci-label ${{ steps.rockcraft.outputs.rock }} ceph True
 
-      - name: Load to Docker daemon
+      - name: Stage the unique Tentacle revision and smoke-test its registry digest
+        if: github.ref == 'refs/heads/main'
+        id: revision
+        shell: bash
+        env:
+          ROCK: ${{ steps.rockcraft.outputs.rock }}
+          VERSION: ${{ steps.versioning.outputs.ceph_version }}
+          PACKAGE_VERSION: ${{ steps.versioning.outputs.package_version }}
+          REPO: ghcr.io/canonical/ceph
+        run: |
+          set -euo pipefail
+          [[ $VERSION == 20.* ]]
+          revision=$(bash scripts/tentacle-revision "$VERSION")
+          rockcraft.skopeo --insecure-policy copy --digestfile "$RUNNER_TEMP/revision.digest" \
+            "oci-archive:$ROCK" "docker://$REPO:$revision"
+          digest=$(<"$RUNNER_TEMP/revision.digest")
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+          observed=$(rockcraft.skopeo inspect --raw "docker://$REPO:$revision" | sha256sum)
+          [[ ${observed%% *} == "${digest#sha256:}" ]]
+          image=$REPO@$digest
+          docker pull "$image"
+          [[ $(docker image inspect --format '{{index .Config.Labels "ceph"}}' "$image") == True ]]
+          installed=$(docker run --rm --entrypoint dpkg-query "$image" -W '-f=${Version}' ceph-common)
+          [[ $installed == "$PACKAGE_VERSION" ]]
+          version=$(docker run --rm --entrypoint ceph "$image" --version)
+          [[ $version == "ceph version $VERSION "* ]]
+          echo "tag=$revision" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Tested \`$REPO:$revision\` at \`$image\` ($version)." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Inventory the tested image
+        if: github.ref == 'refs/heads/main'
+        env:
+          DIGEST: ${{ steps.revision.outputs.digest }}
+        run: bash scripts/tentacle-inventory "ghcr.io/canonical/ceph@$DIGEST" "$RUNNER_TEMP/inventory"
+
+      - name: Hand inventory to the publisher
+        if: github.ref == 'refs/heads/main'
+        id: assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: inventory-${{ steps.revision.outputs.tag }}
+          path: ${{ runner.temp }}/inventory
+          if-no-files-found: error
+
+      - name: Publish legacy stable branch tags
+        if: github.ref != 'refs/heads/main'
         run: |
             # iterate through the tags
             for tag in $TAGS; do
@@ -119,3 +180,48 @@ jobs:
           name: edge-rockcraft-logs-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/rockcraft-diagnostics
           if-no-files-found: warn
+
+  admit:
+    needs: release_to_registry
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    outputs:
+      release: ${{ steps.publish.outputs.release }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.release_to_registry.outputs.inventory }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/inventory
+      - uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef # v3.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Prepare inventory release before moving edge
+        id: publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DIGEST: ${{ needs.release_to_registry.outputs.digest }}
+          REVISION: ${{ needs.release_to_registry.outputs.revision }}
+          VERSION: ${{ needs.release_to_registry.outputs.version }}
+          SKOPEO: skopeo
+        run: bash scripts/admit-tentacle-edge "$RUNNER_TEMP/inventory"
+
+  publish_receipt:
+    needs: admit
+    if: needs.admit.outputs.release != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the inventory as a prerelease (never Latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.admit.outputs.release }}
+        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false

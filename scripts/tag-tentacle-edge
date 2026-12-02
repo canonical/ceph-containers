@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Point the two existing main-line aliases at an already tested manifest.
+set -euo pipefail
+repo=${1:?expected registry repository}
+digest=${2:?expected tested manifest digest}
+[[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo 'Invalid manifest digest' >&2; exit 1; }
+for alias in dev-edge tentacle-edge; do
+    "${SKOPEO:-rockcraft.skopeo}" --insecure-policy copy --preserve-digests \
+        "docker://$repo@$digest" "docker://$repo:$alias"
+    actual=$("${SKOPEO:-rockcraft.skopeo}" inspect --raw "docker://$repo:$alias" | sha256sum)
+    [[ ${actual%% *} == "${digest#sha256:}" ]] || { echo "Digest mismatch for $alias" >&2; exit 1; }
+done
