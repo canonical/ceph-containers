@@ -1,9 +1,4 @@
-#!/usr/bin/env python3
-"""Breadth-first Cephadm checks on three disposable LXD VMs.
-
-Run as root on an initialized, ephemeral LXD runner. Never use this harness
-against an existing Ceph cluster. Cleanup only deletes this run's resources.
-"""
+"""Provision and tear down the three disposable LXD VMs used by Robot."""
 import argparse
 from contextlib import contextmanager
 import hashlib
@@ -11,16 +6,16 @@ import json
 import os
 from pathlib import Path
 import re
-import secrets
 import shlex
 import shutil
-import signal
 import subprocess
+from threading import Event, Thread
 import time
 import uuid
 
 
 GIB = 1024**3
+HEARTBEAT_SECONDS = 30
 WORK = "/root/ceph-feature-smoke"
 
 
@@ -109,54 +104,56 @@ def wait_for(label, probe, timeout=360, interval=5):
         time.sleep(interval)
 
 
-def write_results(results, output):
-    (output / "results.json").write_text(json.dumps(results, indent=2) + "\n")
-    lines = ["# Cephadm feature smoke", "", "| Check | Result | Seconds |",
-             "| --- | --- | ---: |"]
-    for result in results:
-        lines.append(f"| {result['name']} | {result['status']} | "
-                     f"{result['seconds']:.1f} |")
-    (output / "summary.md").write_text("\n".join(lines) + "\n")
-
-
-def run_checks(checks, output, results=None):
-    if results is None:
-        results = []
-    for name, check in checks:
-        print(f"START {name}", flush=True)
-        started = time.monotonic()
-        result = {"name": name, "status": "passed"}
-        try:
-            check()
-        except Exception as error:
-            result.update(status="failed", error=str(error))
-        result["seconds"] = time.monotonic() - started
-        results.append(result)
-        write_results(results, output)
-        print(f"{result['status'].upper()} {name}", flush=True)
-    return results
-
-
 class Commands:
-    def __init__(self, output):
+    def __init__(self, output, progress=None):
         self.output = output
         self.output.mkdir(parents=True, exist_ok=True)
         self.secrets = set()
+        self.progress = progress
+
+    @contextmanager
+    def activity(self, label):
+        if not label or self.progress is None:
+            yield
+            return
+        started = time.monotonic()
+        finished = Event()
+
+        def heartbeat():
+            while not finished.wait(HEARTBEAT_SECONDS):
+                elapsed = int(time.monotonic() - started)
+                self.progress(f"[fixture] In progress: {label} ({elapsed}s)")
+
+        self.progress(f"[fixture] {label}")
+        worker = Thread(target=heartbeat, daemon=True)
+        worker.start()
+        try:
+            yield
+        finally:
+            finished.set()
+            worker.join()
 
     def redact(self, text):
+        # Service-generated private keys can appear in daemon/monitor logs.
+        text = re.sub(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?"
+                      r"-----END [A-Z0-9 ]*PRIVATE KEY-----",
+                      "[REDACTED PRIVATE KEY]", text)
         for secret in sorted(self.secrets, key=len, reverse=True):
             text = text.replace(secret, "[REDACTED]")
         return text
 
-    def run(self, args, *, input=None, timeout=120, sensitive=False):
+    def run(self, args, *, input=None, timeout=120, sensitive=False,
+            label=None):
         display = ("<sensitive command>" if sensitive
                    else self.redact(shlex.join(args)))
         with (self.output / "commands.log").open("a") as log:
             log.write(f"\n$ {display}\n")
             log.flush()
             try:
-                result = subprocess.run(args, input=input, text=True,
-                                        capture_output=True, timeout=timeout)
+                with self.activity(label):
+                    result = subprocess.run(args, input=input, text=True,
+                                            capture_output=True,
+                                            timeout=timeout)
             except subprocess.TimeoutExpired:
                 log.write("Command timed out\n")
                 raise RuntimeError(f"Command timed out: {display}") from None
@@ -171,12 +168,12 @@ class Commands:
 
 
 class Cluster:
-    def __init__(self, rock, output, image=None):
+    def __init__(self, rock, output, image=None, progress=None):
         self.rock = rock
         self.requested_image = image
         self.source_metadata = {}
         self.output = output
-        self.cmd = Commands(output)
+        self.cmd = Commands(output, progress=progress)
         suffix = uuid.uuid4().hex[:8]
         self.prefix = f"cfsmoke-{suffix}"
         self.network = f"cfs{suffix}"
@@ -223,25 +220,13 @@ class Cluster:
             "orch", "ps", "--service_name", name, "--refresh"),
             count, self.image))
 
-    @contextmanager
-    def service(self, name, remove=None):
-        failed = False
-        try:
-            yield
-        except BaseException:
-            failed = True
-            raise
-        finally:
-            try:
-                if remove:
-                    remove()
-                else:
-                    self.ceph("orch", "rm", name)
-                wait_for(f"remove {name}", lambda: not self.ceph_json(
-                    "orch", "ps", "--service_name", name, "--refresh"))
-            except Exception:
-                if not failed:
-                    raise
+    def remove_service(self, name, remove=None):
+        if remove:
+            remove()
+        else:
+            self.ceph("orch", "rm", name)
+        wait_for(f"remove {name}", lambda: not self.ceph_json(
+            "orch", "ps", "--service_name", name, "--refresh"))
 
     def resolve_source(self):
         if self.requested_image:
@@ -276,7 +261,8 @@ class Cluster:
                        shutil.disk_usage("/var/snap/lxd/common").free,
                        os.access("/dev/kvm", os.R_OK | os.W_OK))
         # Resolve before creating VMs, and never re-read a mutable source tag.
-        source = self.resolve_source()
+        with self.cmd.activity("Resolving the candidate image"):
+            source = self.resolve_source()
         (self.output / "candidate.json").write_text(
             json.dumps(self.source_metadata, indent=2))
         self.lxc("network", "create", self.network, "ipv4.address=auto",
@@ -292,18 +278,21 @@ class Cluster:
             self.lxc("init", "--vm", "ubuntu:26.04", name,
                      "--network", self.network, "--storage", "default",
                      "-c", "limits.cpu=2", "-c", "limits.memory=6GiB",
-                     "-d", "root,size=15GiB", timeout=600)
+                     "-d", "root,size=15GiB", timeout=600,
+                     label=f"Preparing VM {name}")
             self.instances.append(name)
             volume = f"{self.prefix}-osd{index}"
             self.lxc("storage", "volume", "create", "default", volume,
                      "size=8GiB", "--type", "block")
             self.volumes.append(volume)
             self.lxc("storage", "volume", "attach", "default", volume, name)
-            self.lxc("start", name)
+            self.lxc("start", name, label=f"Starting VM {name}")
         for name in self.nodes:
-            wait_for(f"agent {name}", lambda n=name:
-                     self.node(n, "true", timeout=15) == "", timeout=300)
-            self.node(name, "cloud-init", "status", "--wait", timeout=300)
+            with self.cmd.activity(f"Waiting for the LXD agent on {name}"):
+                wait_for(f"agent {name}", lambda n=name: self.node(
+                    n, "true", timeout=15) == "", timeout=300)
+            self.node(name, "cloud-init", "status", "--wait", timeout=300,
+                      label=f"Waiting for cloud-init on {name}")
             routes = json.loads(self.node(name, "ip", "-4", "-j", "route",
                                           "show", "default"))
             self.ips[name] = routes[0]["prefsrc"]
@@ -314,7 +303,7 @@ apt-get install -y docker.io openssh-server cephadm ceph-common \
   python3-ceph-common lvm2 chrony curl nfs-common kmod
 systemctl enable --now docker ssh chrony
 install -d -m 700 /root/.ssh /root/ceph-feature-smoke
-""", timeout=900)
+""", timeout=900, label=f"Installing Ceph and runtime packages on {name}")
         seed = self.nodes[0]
         registry = f"{self.ips[seed]}:5000"
         for name in self.nodes:
@@ -323,14 +312,15 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
             self.node(name, "systemctl", "restart", "docker")
         self.node(seed, "docker", "run", "-d", "--restart=always",
                   "--name", "registry", "-p", "5000:5000", "registry:2",
-                  timeout=300)
+                  timeout=300, label="Starting the fixture registry")
         wait_for("registry", lambda: self.node(
             seed, "curl", "-fsS", f"http://{registry}/v2/") == "{}")
         tagged = f"{registry}/canonical/ceph:candidate"
         self.cmd.run(["rockcraft.skopeo", "--insecure-policy",
                       "--override-arch", "amd64", "copy",
                       "--dest-tls-verify=false", source,
-                      f"docker://{tagged}"], timeout=600)
+                      f"docker://{tagged}"], timeout=600,
+                     label="Copying the candidate to the fixture registry")
         image_info = json.loads(self.cmd.run([
             "rockcraft.skopeo", "inspect", "--no-tags", "--tls-verify=false",
             f"docker://{tagged}"]))
@@ -343,8 +333,12 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
             "nodes": self.ips}, indent=2))
         self.node(seed, "cephadm", "--image", self.image, "bootstrap",
                   "--mon-ip", self.ips[seed], "--skip-dashboard",
-                  "--skip-monitoring-stack", timeout=900)
+                  "--skip-monitoring-stack", timeout=900,
+                  label="Bootstrapping Cephadm")
         self.pin_image()
+        # Leave space for later service pools on the three OSDs without
+        # loosening the monitor's PG limit or disabling autoscaling.
+        self.ceph("config", "set", "global", "mon_target_pg_per_osd", "32")
         public_key = self.ceph("cephadm", "get-pub-key")
         for name in self.nodes[1:]:
             self.node(name, "bash", "-c",
@@ -360,42 +354,20 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
                   "false")
         self.ceph("config", "set", "osd", "osd_memory_target", str(2 * GIB))
         self.ceph("orch", "apply", "osd", "--all-available-devices")
-        self.service_ready("mon", 3)
-        self.service_ready("mgr", 2)
-        wait_for("3 OSDs up/in", lambda: osds_ready(
-            self.ceph_json("status"), 3), timeout=600)
-        wait_for("candidate OSDs", lambda: daemons_ready(self.ceph_json(
-            "orch", "ps", "--daemon_type", "osd", "--refresh"),
-            3, self.image))
+        with self.cmd.activity("Waiting for the monitors and managers"):
+            self.service_ready("mon", 3)
+            self.service_ready("mgr", 2)
+        with self.cmd.activity("Waiting for three candidate OSDs"):
+            wait_for("3 OSDs up/in", lambda: osds_ready(
+                self.ceph_json("status"), 3), timeout=600)
+            wait_for("candidate OSDs", lambda: daemons_ready(self.ceph_json(
+                "orch", "ps", "--daemon_type", "osd", "--refresh"),
+                3, self.image))
         self.put(seed, f"{WORK}/payload", "ceph-container-feature-smoke\n")
-
-    def core(self):
-        hosts = self.ceph_json("orch", "host", "ls")
-        if {h["hostname"] for h in hosts} != set(self.nodes):
-            raise RuntimeError("Not all three hosts are enrolled")
-        if len(self.ceph_json("quorum_status")["quorum_names"]) != 3:
-            raise RuntimeError("Expected three monitors in quorum")
-        if not self.ceph_json("orch", "status").get("available"):
-            raise RuntimeError("Cephadm backend unavailable")
 
     def pool(self, name):
         self.ceph("osd", "pool", "create", name, "8")
         self.ceph("osd", "pool", "set", name, "size", "3")
-
-    def rbd(self):
-        self.pool("smoke-rbd")
-        self.container("rbd", "pool", "init", "smoke-rbd")
-        self.container("rbd", "import", "/work/payload", "smoke-rbd/image")
-        try:
-            self.container("rbd", "export", "smoke-rbd/image", "/work/rbd-out")
-            # RBD rounds image sizes up; compare the original data prefix.
-            self.script(self.nodes[0], """
-size=$(stat -c %s /root/ceph-feature-smoke/payload)
-cmp -n "$size" /root/ceph-feature-smoke/payload \
-  /root/ceph-feature-smoke/rbd-out
-""")
-        finally:
-            self.container("rbd", "rm", "smoke-rbd/image")
 
     def filesystem(self):
         self.ceph("mgr", "module", "enable", "volumes")
@@ -408,164 +380,9 @@ cmp -n "$size" /root/ceph-feature-smoke/payload \
             info["state"] == "up:active" for info in self.ceph_json(
                 "fs", "get", "smoke-fs")["mdsmap"]["info"].values()))
 
-    def cephfs(self):
-        self.filesystem()
-        self.node(self.nodes[0], "modprobe", "fuse")
-        self.node(self.nodes[0], "docker", "run", "--rm", "--privileged",
-                  "--network=host", "-v", "/etc/ceph:/etc/ceph:ro",
-                  "--entrypoint", "bash", self.image, "-ec", """
-mkdir -p /mnt/smoke
-ceph-fuse --client_fs smoke-fs /mnt/smoke
-trap 'umount /mnt/smoke' EXIT
-printf 'cephfs-smoke\n' > /tmp/expected
-cp /tmp/expected /mnt/smoke/probe
-cmp /tmp/expected /mnt/smoke/probe
-rm /mnt/smoke/probe
-""")
-
-    def rgw(self):
-        with self.service("rgw.smoke"):
-            self.ceph("orch", "apply", "rgw", "smoke", "--placement",
-                      f"1 {self.nodes[2]}", "--port", "8080")
-            self.service_ready("rgw.smoke")
-            user = json.loads(self.container(
-                "radosgw-admin", "user", "create", "--uid", "smoke",
-                "--display-name", "Smoke test", sensitive=True))
-            key = user["keys"][0]
-            self.cmd.secrets.update((key["access_key"], key["secret_key"]))
-            url = f"http://{self.ips[self.nodes[2]]}:8080/smoke-bucket"
-            curl = ["curl", "-fsS", "--connect-timeout", "10",
-                    "--max-time", "30", "--aws-sigv4", "aws:amz:us-east-1:s3",
-                    "--user", f"{key['access_key']}:{key['secret_key']}"]
-            seed = self.nodes[0]
-            wait_for("S3 bucket", lambda: (self.node(
-                seed, *curl, "-X", "PUT", url, sensitive=True), True)[1])
-            try:
-                self.node(seed, *curl, "-X", "PUT", "--data-binary",
-                          f"@{WORK}/payload", f"{url}/probe", sensitive=True)
-                self.node(seed, *curl, f"{url}/probe", "-o", f"{WORK}/s3-out",
-                          sensitive=True)
-                self.node(seed, "cmp", f"{WORK}/payload", f"{WORK}/s3-out")
-            finally:
-                self.node(seed, *curl, "-X", "DELETE", f"{url}/probe",
-                          sensitive=True)
-                self.node(seed, *curl, "-X", "DELETE", url, sensitive=True)
-                self.container("radosgw-admin", "user", "rm", "--uid", "smoke")
-
-    def nfs(self):
-        self.ceph("mgr", "module", "enable", "nfs")
-        self.filesystem()
-        with self.service("nfs.smoke", remove=lambda:
-                          self.ceph("nfs", "cluster", "rm", "smoke")):
-            self.ceph("nfs", "cluster", "create", "smoke", "--placement",
-                      f"1 {self.nodes[1]}")
-            self.service_ready("nfs.smoke")
-            self.ceph("nfs", "export", "create", "cephfs", "smoke",
-                      "/smoke", "smoke-fs")
-            client = self.nodes[2]
-            self.node(client, "mkdir", "-p", "/mnt/nfs-smoke")
-            wait_for("NFS export mount", lambda: self.node(
-                client, "mount", "-t", "nfs", "-o",
-                "vers=4.1,proto=tcp,retry=0",
-                f"{self.ips[self.nodes[1]]}:/smoke", "/mnt/nfs-smoke",
-                timeout=30) == "")
-            try:
-                self.script(client, """
-printf 'nfs-smoke\n' > /tmp/nfs-expected
-cp /tmp/nfs-expected /mnt/nfs-smoke/nfs-probe
-cmp /tmp/nfs-expected /mnt/nfs-smoke/nfs-probe
-rm /mnt/nfs-smoke/nfs-probe
-""")
-            finally:
-                self.node(client, "umount", "/mnt/nfs-smoke")
-            self.ceph("nfs", "export", "rm", "smoke", "/smoke")
-
     def manager_url(self, module):
         return wait_for(f"{module} endpoint", lambda:
                         self.ceph_json("mgr", "services").get(module))
-
-    def dashboard(self):
-        self.ceph("mgr", "module", "enable", "dashboard")
-        self.ceph("dashboard", "create-self-signed-cert")
-        password = secrets.token_urlsafe(24) + "aA1!"
-        self.cmd.secrets.add(password)
-        self.put(self.nodes[0], f"{WORK}/dashboard-password", password)
-        self.ceph("dashboard", "ac-user-create", "smoke-admin",
-                  "administrator", "-i", "/work/dashboard-password",
-                  sensitive=True)
-        url = self.manager_url("dashboard").rstrip("/")
-        credentials = json.dumps({"username": "smoke-admin",
-                                  "password": password})
-        curl = ["curl", "-kfsS", "--connect-timeout", "10", "--max-time", "30",
-                "-H", "Accept: application/vnd.ceph.api.v1.0+json"]
-        login = wait_for("dashboard login", lambda: json.loads(self.node(
-            self.nodes[0], *curl, "-H", "Content-Type: application/json",
-            "--data-binary", "@-", f"{url}/api/auth", input=credentials,
-            sensitive=True)))
-        self.cmd.secrets.add(login["token"])
-        self.node(self.nodes[0], *curl, "-H",
-                  f"Authorization: Bearer {login['token']}",
-                  f"{url}/api/health/minimal", sensitive=True)
-        self.ceph("dashboard", "ac-user-delete", "smoke-admin")
-
-    def prometheus(self):
-        self.ceph("mgr", "module", "enable", "prometheus")
-        url = self.manager_url("prometheus").rstrip("/") + "/metrics"
-        wait_for("Ceph metrics", lambda: "ceph_health_status" in self.node(
-            self.nodes[0], "curl", "-fsS", "--max-time", "30", url))
-
-    def rbd_mirror(self):
-        self.pool("smoke-mirror")
-        self.container("rbd", "pool", "init", "smoke-mirror")
-        self.container("rbd", "mirror", "pool", "enable", "smoke-mirror",
-                       "image")
-        with self.service("rbd-mirror"):
-            self.ceph("orch", "apply", "rbd-mirror", "--placement",
-                      f"1 {self.nodes[2]}")
-            self.service_ready("rbd-mirror")
-
-    def cephfs_mirror(self):
-        self.filesystem()
-        self.ceph("mgr", "module", "enable", "mirroring")
-        self.ceph("fs", "snapshot", "mirror", "enable", "smoke-fs")
-        with self.service("cephfs-mirror"):
-            self.ceph("orch", "apply", "cephfs-mirror", "--placement",
-                      f"1 {self.nodes[2]}")
-            self.service_ready("cephfs-mirror")
-        self.ceph("fs", "snapshot", "mirror", "disable", "smoke-fs")
-
-    def iscsi(self):
-        self.node(self.nodes[1], "modprobe", "target_core_user")
-        self.pool("smoke-iscsi")
-        self.container("rbd", "pool", "init", "smoke-iscsi")
-        password = secrets.token_urlsafe(24)
-        self.cmd.secrets.add(password)
-        spec = {"service_type": "iscsi", "service_id": "smoke-iscsi",
-                "placement": {"hosts": [self.nodes[1]]},
-                "spec": {"pool": "smoke-iscsi", "api_user": "smoke-admin",
-                         "api_password": password, "api_secure": False,
-                         "trusted_ip_list": ",".join(self.ips.values())}}
-        self.put(self.nodes[0], f"{WORK}/iscsi.json", json.dumps(spec))
-        with self.service("iscsi.smoke-iscsi"):
-            self.ceph("orch", "apply", "-i", "/work/iscsi.json",
-                      sensitive=True)
-            self.service_ready("iscsi.smoke-iscsi")
-            url = f"http://{self.ips[self.nodes[1]]}:5000/api/config"
-            wait_for("iSCSI API", lambda: isinstance(json.loads(self.node(
-                self.nodes[0], "curl", "-fsS", "--max-time", "30", "--user",
-                f"smoke-admin:{password}", url, sensitive=True)), dict))
-
-    def checks(self):
-        return [("Cephadm hosts/quorum", self.core),
-                ("RBD data round-trip", self.rbd),
-                ("CephFS FUSE round-trip", self.cephfs),
-                ("RGW S3 round-trip", self.rgw),
-                ("NFS round-trip", self.nfs),
-                ("Dashboard API", self.dashboard),
-                ("Prometheus metrics", self.prometheus),
-                ("RBD mirror startup", self.rbd_mirror),
-                ("CephFS mirror startup", self.cephfs_mirror),
-                ("iSCSI gateway API", self.iscsi)]
 
     def diagnostics(self):
         probes = [("runner-memory", ["free", "-h"]),
@@ -596,6 +413,7 @@ rm /mnt/nfs-smoke/nfs-probe
                     ("status", ["status"]), ("health", ["health", "detail"]),
                     ("hosts", ["orch", "host", "ls"]),
                     ("daemons", ["orch", "ps", "--refresh"]),
+                    ("pools", ["osd", "pool", "ls", "detail"]),
                     ("modules", ["mgr", "module", "ls"])):
                 try:
                     text = self.ceph(*args, "--format=json", timeout=30)
@@ -604,8 +422,7 @@ rm /mnt/nfs-smoke/nfs-probe
                 (self.output / f"ceph-{name}.json").write_text(
                     self.cmd.redact(text))
 
-    def cleanup(self):
-        errors = []
+    def cleanup_commands(self):
         commands = []
         for name in reversed(self.instances):
             commands.append(["lxc", "delete", "--force", name])
@@ -616,51 +433,24 @@ rm /mnt/nfs-smoke/nfs-probe
             commands.append(["iptables", "-D", "FORWARD", *rule])
         if self.network_created:
             commands.append(["lxc", "network", "delete", self.network])
-        for args in commands:
+        return commands
+
+    def write_cleanup_instructions(self):
+        path = self.output / "cleanup.txt"
+        lines = ["# Review and run on the LXD host after debugging:"]
+        for args in self.cleanup_commands():
+            # sudo's default PATH need not include LXD installed as a snap.
+            if args[0] == "lxc":
+                args = [shutil.which("lxc") or "lxc", *args[1:]]
+            lines.append(shlex.join(["sudo", *args]))
+        path.write_text("\n".join(lines) + "\n")
+        return path
+
+    def cleanup(self):
+        errors = []
+        for args in self.cleanup_commands():
             try:
                 self.cmd.run(args, timeout=60)
             except Exception as error:
                 errors.append(str(error))
         return errors
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--rock", type=Path, help="Local OCI archive")
-    source.add_argument("--image", type=image_reference,
-                        help="Public registry image tag or sha256 digest")
-    parser.add_argument("--output", required=True, type=Path)
-    args = parser.parse_args()
-    if args.rock is not None and not args.rock.is_file():
-        parser.error("--rock must name the downloaded candidate artifact")
-    args.output.mkdir(parents=True, exist_ok=True)
-    rock = args.rock.resolve() if args.rock is not None else None
-    cluster = Cluster(rock, args.output.resolve(), image=args.image)
-    results = []
-
-    def interrupted(signum, frame):
-        raise KeyboardInterrupt("CI job terminated")
-
-    signal.signal(signal.SIGTERM, interrupted)
-    try:
-        cluster.provision()
-        run_checks(cluster.checks(), args.output, results)
-    except (Exception, KeyboardInterrupt) as error:
-        results.append({"name": "fixture", "status": "failed", "seconds": 0,
-                        "error": str(error)})
-        print(f"Fixture failed: {error}", flush=True)
-    finally:
-        try:
-            cluster.diagnostics()
-        finally:
-            errors = cluster.cleanup()
-            if errors:
-                results.append({"name": "cleanup", "status": "failed",
-                                "seconds": 0, "error": "\n".join(errors)})
-            write_results(results, args.output)
-    return int(any(result["status"] != "passed" for result in results))
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

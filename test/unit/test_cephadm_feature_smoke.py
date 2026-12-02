@@ -1,9 +1,7 @@
 """Fast checks for the multi-node smoke harness; no LXD or Ceph required."""
 import argparse
-from contextlib import redirect_stdout
 import hashlib
 import importlib.util
-import io
 import json
 from pathlib import Path
 import tempfile
@@ -12,7 +10,7 @@ from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "test/scripts/cephadm_feature_smoke.py"
+SCRIPT = ROOT / "test/robot/cephadm_fixture.py"
 smoke = None
 if SCRIPT.exists():
     spec = importlib.util.spec_from_file_location("smoke", SCRIPT)
@@ -139,23 +137,6 @@ class SmokeTests(unittest.TestCase):
                              hashlib.sha256(rock.read_bytes()).hexdigest())
             cluster.cmd.run.assert_not_called()
 
-    def test_cli_passes_registry_image_without_needing_a_rock(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            image = "ghcr.io/canonical/ceph:tentacle-edge"
-            fixture = mock.Mock()
-            fixture.cleanup.return_value = []
-            fixture.checks.return_value = [("probe", lambda: None)]
-            argv = [str(SCRIPT), "--image", image, "--output", str(root)]
-            with mock.patch.object(smoke, "Cluster", return_value=fixture) \
-                    as factory, mock.patch("sys.argv", argv), \
-                    mock.patch.object(smoke.signal, "signal"), \
-                    redirect_stdout(io.StringIO()):
-                self.assertEqual(smoke.main(), 0)
-            factory.assert_called_once_with(None, root.resolve(), image=image)
-            fixture.provision.assert_called_once()
-            fixture.cleanup.assert_called_once()
-
     def test_osd_readiness_counts_up_and_in_not_only_total(self):
         status = {"osdmap": {"num_osds": 3, "num_up_osds": 2,
                              "num_in_osds": 3}}
@@ -166,26 +147,6 @@ class SmokeTests(unittest.TestCase):
     def test_wait_is_bounded(self):
         with self.assertRaisesRegex(TimeoutError, "never ready"):
             smoke.wait_for("never ready", lambda: False, timeout=0)
-
-    def test_feature_failure_does_not_hide_later_checks(self):
-        called = []
-
-        def fail():
-            raise RuntimeError("expected probe failure")
-
-        def succeed():
-            called.append(True)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            with redirect_stdout(io.StringIO()):
-                results = smoke.run_checks(
-                    [("first", fail), ("second", succeed)], Path(tmp))
-            self.assertEqual([r["status"] for r in results],
-                             ["failed", "passed"])
-            self.assertEqual(called, [True])
-            saved = json.loads((Path(tmp) / "results.json").read_text())
-            self.assertEqual(saved, results)
-            self.assertIn("first", (Path(tmp) / "summary.md").read_text())
 
     def test_candidate_uses_supported_ceph_image_setting(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -207,52 +168,6 @@ class SmokeTests(unittest.TestCase):
             self.assertNotIn("secret-value", str(raised.exception))
             self.assertNotIn("secret-value",
                              (Path(tmp) / "commands.log").read_text())
-
-    def test_nfs_cleanup_removes_cluster_only_once(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            cluster = smoke.Cluster(Path("candidate.rock"), Path(tmp))
-            cluster.ips = {n: "10.0.0.1" for n in cluster.nodes}
-            calls = []
-            cluster.ceph = lambda *args, **kw: calls.append(args) or ""
-            cluster.ceph_json = lambda *args: []
-            cluster.filesystem = lambda: None
-            cluster.service_ready = lambda *args: None
-            cluster.script = lambda *args, **kw: ""
-            mounts = []
-
-            def node(*args, **kwargs):
-                if args[1] == "mount":
-                    mounts.append(args)
-                    if len(mounts) == 1:
-                        raise RuntimeError("export not ready")
-                return ""
-
-            cluster.node = node
-            with mock.patch.object(smoke.time, "sleep"):
-                cluster.nfs()
-            self.assertEqual(len(mounts), 2)
-            removals = [args for args in calls if "rm" in args
-                        and args[0] == "orch"]
-            self.assertEqual(removals, [])
-            self.assertEqual(calls.count(("nfs", "cluster", "rm", "smoke")), 1)
-            self.assertIn(("mgr", "module", "enable", "nfs"), calls)
-
-    def test_rgw_accepts_successful_nonempty_create_bucket_response(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            cluster = smoke.Cluster(Path("candidate.rock"), Path(tmp))
-            cluster.ips = {n: "10.0.0.1" for n in cluster.nodes}
-            cluster.ceph = lambda *args, **kw: ""
-            cluster.ceph_json = lambda *args: []
-            cluster.service_ready = lambda *args: None
-            cluster.container = lambda *args, **kw: json.dumps({
-                "keys": [{"access_key": "access", "secret_key": "secret"}]})
-            cluster.node = lambda *args, **kw: "<CreateBucketResult/>"
-
-            def probe_once(label, probe, **kwargs):
-                self.assertTrue(probe(), label)
-
-            with mock.patch.object(smoke, "wait_for", probe_once):
-                cluster.rgw()
 
     def test_registered_secrets_redacted_from_logs_and_errors(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -278,32 +193,6 @@ class SmokeTests(unittest.TestCase):
                            if args[:2] == ["lxc", "list"])
             self.assertIn(cluster.prefix, listing)
             self.assertNotIn("--format=json", listing)
-
-    def test_interruption_preserves_completed_results_and_cleans_up(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            rock = root / "candidate.rock"
-            rock.touch()
-            fixture = mock.Mock()
-            fixture.provision.return_value = None
-            fixture.cleanup.return_value = []
-
-            def interrupted():
-                raise KeyboardInterrupt("cancelled")
-
-            fixture.checks.return_value = [("completed", lambda: None),
-                                           ("interrupted", interrupted)]
-            argv = [str(SCRIPT), "--rock", str(rock), "--output", str(root)]
-            with mock.patch.object(smoke, "Cluster", return_value=fixture), \
-                    mock.patch("sys.argv", argv), \
-                    mock.patch.object(smoke.signal, "signal"), \
-                    redirect_stdout(io.StringIO()):
-                code = smoke.main()
-            self.assertEqual(code, 1)
-            results = json.loads((root / "results.json").read_text())
-            self.assertEqual(results[0]["name"], "completed")
-            fixture.diagnostics.assert_called_once()
-            fixture.cleanup.assert_called_once()
 
 
 class WorkflowTests(unittest.TestCase):
@@ -342,7 +231,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("runs-on: self-hosted-linux-amd64-noble-large", text)
         self.assertNotIn("noble-xlarge", text)
         self.assertIn("CEPH_IMAGE: ${{ inputs.image }}", text)
-        self.assertIn('--image "$CEPH_IMAGE"', text)
+        self.assertIn("uvx --with tox-uv tox -e cephadm-smoke", text)
         self.assertIn("if: always()", text)
 
 
