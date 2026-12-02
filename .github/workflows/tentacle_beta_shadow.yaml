@@ -1,0 +1,36 @@
+name: Tentacle beta qualification (shadow)
+
+# Opt-in until the revision-producing edge workflow and admission records exist.
+# There are deliberately no package writes, release credentials or scheduled runs.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    outputs:
+      image: ${{ steps.pin.outputs.image }}
+    steps:
+      - name: Pin the current public Tentacle edge manifest
+        id: pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo=ghcr.io/canonical/ceph
+          token=$(curl -fsS 'https://ghcr.io/token?scope=repository:canonical/ceph:pull' | jq -er '.token')
+          accept='application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json'
+          curl -fsSI -H "Authorization: Bearer $token" -H "Accept: $accept" \
+            'https://ghcr.io/v2/canonical/ceph/manifests/tentacle-edge' > "$RUNNER_TEMP/edge.headers"
+          digest=$(awk 'tolower($1) == "docker-content-digest:" {gsub(/\r/, "", $2); print $2}' "$RUNNER_TEMP/edge.headers")
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "image=$repo@$digest" >> "$GITHUB_OUTPUT"
+          echo "Testing \`$repo@$digest\` for Tentacle beta (no tag writes)." >> "$GITHUB_STEP_SUMMARY"
+
+  qualify:
+    needs: resolve
+    uses: ./.github/workflows/cephadm_feature_smoke.yaml
+    with:
+      image: ${{ needs.resolve.outputs.image }}
