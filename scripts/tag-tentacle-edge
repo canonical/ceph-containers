@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Point platform aliases at an already tested manifest.
+set -euo pipefail
+repo=${1:?expected registry repository}
+digest=${2:?expected tested manifest digest}
+[[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo 'Invalid manifest digest' >&2; exit 1; }
+arch=${3:?expected OCI architecture}
+[[ $arch =~ ^[a-z0-9]+$ ]] || exit 1
+aliases=("dev-edge-$arch" "tentacle-edge-$arch")
+# Preserve existing pull references until a separate multi-platform index owns them.
+if [[ $arch == amd64 ]]; then aliases+=(dev-edge tentacle-edge); fi
+for alias in "${aliases[@]}"; do
+    "${SKOPEO:-rockcraft.skopeo}" --insecure-policy copy --preserve-digests \
+        "docker://$repo@$digest" "docker://$repo:$alias"
+    actual=$("${SKOPEO:-rockcraft.skopeo}" inspect --raw "docker://$repo:$alias" | sha256sum)
+    [[ ${actual%% *} == "${digest#sha256:}" ]] || { echo "Digest mismatch for $alias" >&2; exit 1; }
+done

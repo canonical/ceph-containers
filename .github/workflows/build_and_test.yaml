@@ -33,6 +33,12 @@ jobs:
         id: rockcraft
       - name: Add cephadm image label
         run: scripts/add-oci-label ${{ steps.rockcraft.outputs.rock }} ceph True
+      - name: Verify the packed Tentacle rock advertises its adopted version
+        env:
+          ROCK: ${{ steps.rockcraft.outputs.rock }}
+        run: |
+          version=$(bash scripts/rock-version "$ROCK")
+          [[ $version == 20.* ]]
       - uses: actions/upload-artifact@v4
         with:
           name: rock

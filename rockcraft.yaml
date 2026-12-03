@@ -1,6 +1,6 @@
 name: ceph
 base: ubuntu@26.04
-version: '0.1' # replaced by CI when building to publish.
+adopt-info: ceph
 summary: Ubuntu based Ceph container image
 description: Rock for Containerised Ceph based on Ubuntu Ceph distribution.
 license: Apache-2.0
@@ -22,14 +22,13 @@ services:
         startup: enabled
 
 parts:
-    # Workaround part which build nothing to fetch package info early in CI.
-    pkg_info:
-        plugin: nil
-        override-pull: |
-          apt info ceph-common
-
     ceph:
         plugin: nil
+        override-build: |
+          # Read the installed overlay package, not the builder's apt candidate.
+          pkg=$(dpkg-query --admindir="$CRAFT_OVERLAY/var/lib/dpkg" -W -f='${Version}' ceph-common)
+          version=$(bash "$CRAFT_PROJECT_DIR/scripts/tentacle-version" "$pkg")
+          craftctl set version="$version"
         overlay-packages:
             # Ceph packages
             - ceph-common 
