@@ -1,17 +1,14 @@
 name: ceph
-base: ubuntu@22.04
-version: '0.1' # replaced by CI when building to publish.
+base: ubuntu@24.04
+adopt-info: ceph
 summary: Ubuntu based Ceph container image
-description: Rock for Containerised Ceph based on Ubuntu Ceph distribution. 
+description: Rock for Containerised Ceph based on Ubuntu Ceph distribution.
 license: Apache-2.0
 platforms:
     amd64:
 
-# Building squid from Jammy, as py03 is broken on py312 (noble). 
-package-repositories:
-  - type: apt
-    cloud: caracal 
-    priority: always
+# Use Noble's archive (including security/updates), not Jammy's Caracal UCA.
+# The ceph part rejects an installed upstream version other than Squid 19.2.3.
 
 services:
     ceph-container:
@@ -21,14 +18,13 @@ services:
         startup: enabled
 
 parts:
-    # Workaround part which build nothing to fetch package info early in CI.
-    pkg_info:
-        plugin: nil
-        override-pull: |
-          apt info ceph-common
-
     ceph:
         plugin: nil
+        override-build: |
+          # Read the installed overlay package, not the builder's apt candidate.
+          pkg=$(dpkg-query --admindir="$CRAFT_OVERLAY/var/lib/dpkg" -W -f='${Version}' ceph-common)
+          version=$(bash "$CRAFT_PROJECT_DIR/scripts/squid-version" "$pkg")
+          craftctl set version="$version"
         overlay-packages:
             # Ceph packages
             - ceph-common 
@@ -45,10 +41,6 @@ parts:
             - ceph-grafana-dashboards
             - ceph-immutable-object-cache
             - radosgw
-            - nfs-ganesha
-            - nfs-ganesha-ceph
-            - nfs-ganesha-rados-grace
-            - nfs-ganesha-rgw
             - cephfs-mirror
             - ceph-iscsi
             - ceph-fuse
@@ -69,7 +61,7 @@ parts:
             - attr # utilities for manipulating filesystem extended attributes
             - targetcli-fb
             - uuid-runtime
-            - python-setuptools
+            - python3-setuptools
             - udev
             - dmsetup
             - ceph-volume
@@ -78,6 +70,21 @@ parts:
             - sharutils
             - lsof
             - python3-onelogin-saml2
+    nfs-ganesha:
+        plugin: nil
+        after: [ceph]
+        overlay-packages:
+            - nfs-ganesha
+            - nfs-ganesha-ceph
+            - nfs-ganesha-rados-grace
+            - nfs-ganesha-rgw
+        overlay-script: |
+            # Ubuntu's nfs-ganesha package relies on systemd's
+            # RuntimeDirectory=ganesha to create /run/ganesha at service
+            # start. Rook execs ganesha.nfsd directly inside the container
+            # without systemd, so the dir never exists and ganesha.nfsd
+            # FATALs writing its pidfile. Pre-create it here.
+            install -d -m 0755 "${CRAFT_OVERLAY}/run/ganesha"
 
     kubectl:
         plugin: go
@@ -94,4 +101,3 @@ parts:
             logrotate.d/* : ${CRAFT_PART_INSTALL}/etc/logrotate.d/
             # Ceph defaults
             ceph.defaults : ${CRAFT_PART_INSTALL}/opt/ceph-container/etc/
-

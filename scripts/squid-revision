@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# The serialized stable/squid publisher is the sole writer of this revision namespace.
+set -euo pipefail
+version=${1:?expected Squid version}
+[[ $version == 19.2.3 ]] || { echo 'Expected Squid 19.2.3' >&2; exit 1; }
+arch=${2:?expected OCI architecture}
+[[ $arch =~ ^[a-z0-9]+$ ]] || exit 1
+stamp=$(date -u +%Y%m%dT%H%M%S%3NZ)
+tag=$version-$arch-$stamp
+token=$(curl -fsS 'https://ghcr.io/token?scope=repository:canonical/ceph:pull' | jq -er '.token')
+body=$(mktemp)
+trap 'rm -f "$body"' EXIT
+code=$(curl -sS -o "$body" -w '%{http_code}' -H "Authorization: Bearer $token" \
+    -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+    "https://ghcr.io/v2/canonical/ceph/manifests/$tag")
+if [[ $code != 404 ]] || ! jq -e 'any(.errors[]?; .code == "MANIFEST_UNKNOWN")' "$body" >/dev/null; then
+    echo "Refusing to create $tag: registry did not confirm an unused tag (HTTP $code)" >&2
+    exit 1
+fi
+printf '%s\n' "$tag"

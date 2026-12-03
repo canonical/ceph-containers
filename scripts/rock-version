@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Read the adopted Rockcraft version from the packed artifact, not its filename.
+set -euo pipefail
+rockcraft.skopeo inspect --config "oci-archive:${1:?expected a rock archive}" |
+    jq -er '.config.Labels["org.opencontainers.image.version"] | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))'
