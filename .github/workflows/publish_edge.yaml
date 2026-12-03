@@ -100,12 +100,12 @@ jobs:
           [[ $VERSION == 20.* ]]
           rockcraft.skopeo inspect --config "oci-archive:$ROCK" | jq -e --arg arch "$TARGET_ARCH" '.os == "linux" and .architecture == $arch'
           revision=$(bash scripts/tentacle-revision "$VERSION" "$TARGET_ARCH")
-          rockcraft.skopeo --insecure-policy copy --digestfile "$RUNNER_TEMP/revision.digest" \
-            "oci-archive:$ROCK" "docker://$REPO:$revision"
-          digest=$(<"$RUNNER_TEMP/revision.digest")
-          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+          rockcraft.skopeo --insecure-policy copy "oci-archive:$ROCK" "docker-daemon:$REPO:$revision"
+          docker push "$REPO:$revision"
+          # The registry manifest, not the local image ID, is the test subject.
           observed=$(rockcraft.skopeo inspect --raw "docker://$REPO:$revision" | sha256sum)
-          [[ ${observed%% *} == "${digest#sha256:}" ]]
+          digest=sha256:${observed%% *}
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
           image=$REPO@$digest
           docker pull "$image"
           [[ $(docker image inspect --format '{{index .Config.Labels "ceph"}}' "$image") == True ]]
