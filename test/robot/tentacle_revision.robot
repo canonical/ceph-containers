@@ -14,7 +14,7 @@ Debian Repack Suffix Is Not Part Of The Ceph Version
 Unused Timestamp Becomes The Revision
     ${result}=    Probe    404    MANIFEST_UNKNOWN
     Should Be Equal As Integers    ${result.rc}    0
-    Should Match Regexp    ${result.stdout}    ^tentacle-20\\.2\\.4-[0-9]{8}T[0-9]{9}Z$
+    Should Match Regexp    ${result.stdout}    ^20\\.2\\.4-amd64-[0-9]{8}T[0-9]{9}Z$
 
 Never Overwrite An Existing Revision
     ${result}=    Probe    200    unused
@@ -44,6 +44,6 @@ Prepare Registry Responses
 
 Probe
     [Arguments]    ${code}    ${error}
-    ${result}=    Run Process    bash    ${CURDIR}/../../scripts/tentacle-revision    20.2.4
+    ${result}=    Run Process    bash    ${CURDIR}/../../scripts/tentacle-revision    20.2.4    amd64
     ...    env:PATH=${BIN}:%{PATH}    env:CODE=${code}    env:ERROR=${error}    timeout=5s    on_timeout=kill
     RETURN    ${result}

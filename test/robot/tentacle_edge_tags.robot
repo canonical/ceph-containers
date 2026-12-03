@@ -12,9 +12,9 @@ Edge Aliases Advance Without Losing Either Revision
     ${b}=    Digest Of    rev-b
     Should Not Be Equal    ${a}    ${b}
     FOR    ${digest}    IN    ${a}    ${b}
-        ${result}=    Run Process    bash    ${CURDIR}/../../scripts/tag-tentacle-edge    ${REPO}    ${digest}
+        ${result}=    Run Process    bash    ${CURDIR}/../../scripts/tag-tentacle-edge    ${REPO}    ${digest}    amd64
         Should Be Equal As Integers    ${result.rc}    0    ${result.stderr}
-        FOR    ${tag}    IN    tentacle-edge    dev-edge
+        FOR    ${tag}    IN    tentacle-edge-amd64    dev-edge-amd64    tentacle-edge    dev-edge
             ${actual}=    Digest Of    ${tag}
             Should Be Equal    ${actual}    ${digest}
         END

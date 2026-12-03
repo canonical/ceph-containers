@@ -8,6 +8,9 @@ on:
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
 
+env:
+  TARGET_ARCH: amd64
+
 concurrency:
   group: ceph-edge-${{ github.ref }}
   cancel-in-progress: false
@@ -95,7 +98,8 @@ jobs:
         run: |
           set -euo pipefail
           [[ $VERSION == 20.* ]]
-          revision=$(bash scripts/tentacle-revision "$VERSION")
+          rockcraft.skopeo inspect --config "oci-archive:$ROCK" | jq -e --arg arch "$TARGET_ARCH" '.os == "linux" and .architecture == $arch'
+          revision=$(bash scripts/tentacle-revision "$VERSION" "$TARGET_ARCH")
           rockcraft.skopeo --insecure-policy copy --digestfile "$RUNNER_TEMP/revision.digest" \
             "oci-archive:$ROCK" "docker://$REPO:$revision"
           digest=$(<"$RUNNER_TEMP/revision.digest")

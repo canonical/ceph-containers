@@ -3,10 +3,11 @@
 set -euo pipefail
 assets=${1:?expected inventory directory}
 repo=ghcr.io/canonical/ceph
-stamp=${REVISION#tentacle-"$VERSION"-}
-[[ $VERSION =~ ^20\.[0-9]+\.[0-9]+$ && $stamp =~ ^[0-9]{8}T[0-9]{9}Z$ && $REVISION == "tentacle-$VERSION-$stamp" ]]
+stamp=${REVISION#"$VERSION"-"$TARGET_ARCH"-}
+[[ $TARGET_ARCH =~ ^[a-z0-9]+$ ]]
+[[ $VERSION =~ ^20\.[0-9]+\.[0-9]+$ && $stamp =~ ^[0-9]{8}T[0-9]{9}Z$ && $REVISION == "$VERSION-$TARGET_ARCH-$stamp" ]]
 [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
-tag=rock/tentacle/$VERSION/$stamp
+tag=rock/tentacle/$VERSION/$TARGET_ARCH/$stamp
 head=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
 if [[ $head != "$GITHUB_SHA" ]]; then
     echo 'Skipped edge update: main has advanced.' >> "$GITHUB_STEP_SUMMARY"
@@ -25,9 +26,9 @@ if existing=$(gh release view "$tag" --json isDraft,targetCommitish 2>/dev/null)
     jq -e --arg sha "$GITHUB_SHA" '.isDraft and .targetCommitish == $sha' <<< "$existing" >/dev/null
 else
     gh release create "$tag" --target "$GITHUB_SHA" --draft --prerelease --latest=false \
-        --title "Tentacle $VERSION — $stamp" --notes-file "$notes"
+        --title "Tentacle $VERSION — $stamp ($TARGET_ARCH)" --notes-file "$notes"
 fi
 gh release upload "$tag" "${files[@]}" --clobber
-bash scripts/tag-tentacle-edge "$repo" "$DIGEST"
+bash scripts/tag-tentacle-edge "$repo" "$DIGEST" "$TARGET_ARCH"
 printf 'release=%s\n' "$tag" >> "$GITHUB_OUTPUT"
 printf 'Published edge aliases at `%s`; release `%s`.\n' "$DIGEST" "$tag" >> "$GITHUB_STEP_SUMMARY"

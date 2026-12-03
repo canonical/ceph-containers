@@ -21,8 +21,8 @@ containerised Ceph deployment tools such as:
 ### Tentacle edge revisions
 
 A `main` build stages a permanent GHCR tag such as
-`ghcr.io/canonical/ceph:tentacle-20.2.4-20261202T145317482Z` (UTC, millisecond
-precision). The serialized publisher refuses an existing tag or an inconclusive
+`ghcr.io/canonical/ceph:20.2.4-amd64-20261202T145317482Z` (UTC, millisecond
+precision, OCI architecture). The serialized publisher refuses an existing tag or an inconclusive
 registry lookup. GHCR itself maps that tag to its manifest digest; there is no
 separate revision counter or lookup table. Pin `ghcr.io/canonical/ceph@sha256:…`
 for deployments and promotion tests.
@@ -35,9 +35,14 @@ with the digest pull command, source commit, qualification run and downloads:
 and architectures), and `kubectl.txt` (non-deb binary path, hash and Go modules).
 
 Inventory assets go on a draft before `dev-edge` and `tentacle-edge` move; the
-draft becomes public afterwards. Later builds never reassign old revision tags.
+draft becomes public afterwards. The recipe currently builds only `linux/amd64`.
+`tentacle-edge-amd64` and `dev-edge-amd64` track its manifest; the unsuffixed
+aliases remain compatible. When a second architecture is enabled, publish its
+own revision, SBOM and platform aliases; switch the unsuffixed aliases to an OCI
+index only after all required platforms qualify. Later builds never reassign
+old revision tags.
 If only the final release publication fails, rerun the failed job rather than
-rebuilding. Release tags use `rock/tentacle/<version>/<timestamp>`, not the `v*`
+rebuilding. Release tags use `rock/tentacle/<version>/<arch>/<timestamp>`, not the `v*`
 namespace that triggers another pack. This path never moves beta, stable or `latest`.
 
 ## Supported features
