@@ -10,8 +10,7 @@ aliases=("dev-edge-$arch" "tentacle-edge-$arch")
 # Preserve existing pull references until a separate multi-platform index owns them.
 if [[ $arch == amd64 ]]; then aliases+=(dev-edge tentacle-edge); fi
 for alias in "${aliases[@]}"; do
-    "${SKOPEO:-rockcraft.skopeo}" --insecure-policy copy --preserve-digests \
-        "docker://$repo@$digest" "docker://$repo:$alias"
+    docker buildx imagetools create --prefer-index=false --tag "$repo:$alias" "$repo@$digest"
     actual=$("${SKOPEO:-rockcraft.skopeo}" inspect --raw "docker://$repo:$alias" | sha256sum)
     [[ ${actual%% *} == "${digest#sha256:}" ]] || { echo "Digest mismatch for $alias" >&2; exit 1; }
 done
