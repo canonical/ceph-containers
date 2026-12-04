@@ -1,0 +1,85 @@
+# Tentacle publishing and promotion
+
+## Pilot: `linux/amd64` edge → beta
+
+The edge publisher builds once, checks a timestamped revision by GHCR manifest
+digest, moves the edge aliases and publishes a GitHub inventory prerelease. A
+revision tag alone is not evidence of edge admission. The beta workflow uses
+that publisher's receipt; it never builds or changes edge.
+
+| Trigger | Qualification | Published aliases |
+| --- | --- | --- |
+| `17 */6 * * *` UTC; or **Promote Tentacle amd64 edge to beta** → **Run workflow** on `main`, no inputs | The [multi-node Cephadm feature smoke](../test/README.md) against `ghcr.io/canonical/ceph@sha256:…` | `tentacle-beta-amd64`, `tentacle-beta`, both pointing directly to that manifest |
+
+Scheduled start times are approximate. Intermediate edge revisions may be
+skipped. Manual runs sample the current edge; they cannot nominate an old
+revision, alternate image, platform, or destination. There is no Rook,
+upgrade or soak gate and no manual approval at beta. No Squid, candidate,
+stable, bare release, `latest`, `dev-edge` or edge alias moves in this workflow.
+
+### What a run verifies and records
+
+1. Read both beta aliases, then sample both Tentacle edge aliases. The edge
+   aliases must agree on a single manifest. Verify the public inventory
+   prerelease, Git tag and successful `publish_edge.yaml` run on this repo's
+   `main`. The timestamped revision must resolve to the same digest, and the
+   image config must identify Linux, amd64 and the expected Tentacle version
+   and Ceph label. A missing edge receipt (including a receipt still being
+   published), unexpected identity, or registry error fails closed. The
+   initial state with both beta aliases absent is allowed.
+2. If both beta aliases already match the digest, record `no-change` without
+   provisioning VMs or requesting write access. Otherwise call the reusable
+   smoke with that digest and no package credentials. A failed or cancelled
+   smoke never reaches the writer. A later tick can retry a failed digest;
+   there is no failed-attempt cache in this pilot.
+3. The serialized writer rechecks the pinned revision and receipt and compares
+   both beta aliases with the initial snapshot. A newer edge can coexist with
+   an in-flight run: it is not substituted. A different beta published in the
+   meantime makes the attempt stale. Resolution also refuses to move from a
+   different digest with an equal or later receipt publication time to an
+   older one. This time check is deliberately conservative; it is not a
+   general-purpose admission sequence.
+4. The writer logs the previous state and moves the platform alias first and
+   the compatibility alias second. Each successful write is read back, and
+   both digests are verified before reporting promotion. The Actions run
+   summary identifies the revision, digest, source commit and edge evidence;
+   the linked run has smoke job results and its `cephadm-feature-smoke-*`
+   diagnostics. These are subject to normal Actions retention; the beta
+   aliases, not a separate beta ledger, record the currently admitted digest.
+
+### A failed publication or unexpected drift
+
+GHCR cannot move two tags atomically. If the platform alias moved but the
+compatibility alias did not, new ticks fail closed on the split. Use **Re-run
+failed jobs** on the original promotion run to resume from its pinned digest
+and successful smoke. Do not re-run all jobs to repair a split. The writer
+only resumes when the pair is `(tested digest, expected previous digest)` in
+platform/compatibility order; if both already point to the tested digest it
+verifies and exits without writes. If another writer changed either tag
+unexpectedly, or the receipt/revision disappeared, investigate the run and
+registry state before any operator repair. Do not delete a manifest to remove
+an alias; other tags may refer to the same manifest.
+
+Only the writer job has package write permission, and the workflow runs only
+on `canonical/ceph-containers`'s `main`. Keep `main` protected and this workflow
+the sole owner of the beta aliases. GHCR permissions are package-wide, not
+per-tag; privileged humans and other package writers are outside the job lock.
+The registry provides no compare-and-swap against those external writers.
+Before enabling the pilot on `main`, confirm the expected existing tag state
+and the repository's GHCR Actions access. After the first authorized run,
+compare both public beta digests with the recorded smoke subject.
+
+## Later expansion (not enabled here)
+
+Additional lines and architectures need their own admitted revisions and
+qualification policy. A multi-platform beta alias should point to an index
+only after all required platform manifests qualify. Candidate can add an
+upgrade with persisted I/O from a recorded supported stable baseline; stable
+can add soak, fault recovery and protected approval. None of these may infer
+qualification from a PR canary's separate build or change `latest` without a
+separate explicit release decision. Before expanding, add durable admission
+ordering, evidence and withdrawal records, coordinated writer ownership, and
+an audited rollback procedure.
+
+See the [local Robot registry suite](../test/promotion/README.md) to validate the
+pilot's tag semantics without writing to GHCR or running a cluster.
