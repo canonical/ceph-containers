@@ -1,7 +1,9 @@
 # Cephadm upgrade and CephX rotation
 
-The [Robot suite](upgrade_rotation.robot) starts three disposable Resolute VMs
-using the same fixture as multi-node smoke. It bootstraps the stable image,
+The [Robot suite](upgrade_rotation.robot) starts three disposable VMs using
+#104's fixture, on Ubuntu 24.04 for a Squid source or 26.04 for Tentacle. This
+lets the guest install the matching Cephadm release for bootstrap. It boots
+with the stable image,
 creates workloads and baseline data, runs the Cephadm rolling upgrade, and
 requires the same cluster and daemon inventory on the target digest. It then
 rotates the shared monitor key, each fixture service key one at a time, and
@@ -19,7 +21,8 @@ CEPH_TO_IMAGE=ghcr.io/canonical/ceph:tentacle-edge \
 ```
 
 Use a supported upgrade pair and prefer immutable digests. The launcher resolves
-both references before starting VMs and rejects an identical pair. The target
+both references before starting VMs and rejects an identical pair. The source
+must identify its Ceph version in OCI metadata for guest selection. The target
 must carry `ceph=True`; older stable Squid can be bootstrapped from its explicit
 image reference without that label. Run on a dedicated LXD host with initialized
 `default` storage, KVM, Rockcraft, 8 CPUs, at least 24 GiB total and 20 GiB

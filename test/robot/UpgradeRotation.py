@@ -18,6 +18,15 @@ WORKLOADS = {"mds": 1, "rgw": 1, "nfs": 1, "iscsi": 1,
              "rbd-mirror": 2, "cephfs-mirror": 1}
 CLIENT_DAEMONS = set(WORKLOADS) - {"mds"} | {"crash", "ceph-exporter"}
 UPGRADE_TIMEOUT = 2700
+BOOTSTRAP_GUESTS = {"19": "ubuntu:24.04", "20": "ubuntu:26.04"}
+
+
+def guest_image_for(version):
+    prefix = re.match(r"^([0-9]+)\.[0-9]+\.[0-9]+(?:$|[+~._-])", version or "")
+    if not prefix or prefix[1] not in BOOTSTRAP_GUESTS:
+        raise RuntimeError("Source image must identify itself as Squid or "
+                           "Tentacle for a matching cephadm bootstrap")
+    return BOOTSTRAP_GUESTS[prefix[1]]
 
 
 def entity_for(row):
@@ -56,6 +65,10 @@ class UpgradeRotation(CephadmSteps):
         if source.rsplit("@", 1)[1] == target_source.rsplit("@", 1)[1]:
             raise RuntimeError("Upgrade requires two different image digests")
         self.cluster.requested_image = source.removeprefix("docker://")
+        source_version = self.cluster.source_metadata.get("source_version")
+        guest = guest_image_for(source_version)
+        self.cluster.guest_image = guest
+        logger.console(f"[fixture] {guest} guest for Ceph {source_version}")
         self.cluster.provision()
         self.provisioned = True
         c = self.cluster

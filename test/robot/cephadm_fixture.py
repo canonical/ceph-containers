@@ -171,6 +171,7 @@ class Cluster:
     def __init__(self, rock, output, image=None, progress=None,
                  require_label=True):
         self.require_label = require_label
+        self.guest_image = "ubuntu:26.04"
         self.rock = rock
         self.requested_image = image
         self.source_metadata = {}
@@ -243,9 +244,13 @@ class Cluster:
                     and (info.get("Labels") or {}).get("ceph") != "True"):
                 raise RuntimeError("Candidate lacks cephadm's ceph=True label")
             pinned = pinned_reference(self.requested_image, info["Digest"])
-            self.source_metadata = {"requested_image": self.requested_image,
-                                    "source_image": pinned,
-                                    "platform": "linux/amd64"}
+            self.source_metadata = {
+                "requested_image": self.requested_image,
+                "source_image": pinned,
+                "source_version": (info.get("Labels") or {}).get(
+                    "org.opencontainers.image.version"),
+                "platform": "linux/amd64",
+            }
             return f"docker://{pinned}"
         digest = hashlib.sha256()
         with self.rock.open("rb") as stream:
@@ -278,7 +283,7 @@ class Cluster:
             self.cmd.run(["iptables", "-I", "FORWARD", *rule])
             self.rules.append(rule)
         for index, name in enumerate(self.nodes):
-            self.lxc("init", "--vm", "ubuntu:26.04", name,
+            self.lxc("init", "--vm", self.guest_image, name,
                      "--network", self.network, "--storage", "default",
                      "-c", "limits.cpu=2", "-c", "limits.memory=6GiB",
                      "-d", "root,size=15GiB", timeout=600,
@@ -322,6 +327,7 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
         (self.output / "candidate.json").write_text(json.dumps({
             **self.source_metadata, "image": self.image,
             "manifest_digest": self.image.split("@", 1)[1],
+            "guest_image": self.guest_image,
             "nodes": self.ips}, indent=2))
         self.bootstrap_smoke(seed)
 
