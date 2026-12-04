@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""Pin and publish Tentacle amd64 beta; GitHub Actions owns qualification and locking."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from urllib.parse import quote
+
+GITHUB_REPO = "canonical/ceph-containers"
+IMAGE_REPO = "ghcr.io/canonical/ceph"
+EDGE = ("tentacle-edge-amd64", "tentacle-edge")
+BETA = ("tentacle-beta-amd64", "tentacle-beta")  # Write the compatibility alias last.
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+REVISION = re.compile(r"(20\.[0-9]+\.[0-9]+)-amd64-([0-9]{8}T[0-9]{9}Z)")
+EDGE_TAG = re.compile(r"rock/tentacle/(20\.[0-9]+\.[0-9]+)/amd64/([0-9]{8}T[0-9]{9}Z)")
+SOURCE = re.compile(r"[0-9a-f]{40}")
+PUBLISHED = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+RECEIPT = re.compile(
+    rf"^Image revision: `{re.escape(IMAGE_REPO)}:(?P<revision>{REVISION.pattern})`\n\n"
+    rf"Pull by digest: `{re.escape(IMAGE_REPO)}@(?P<digest>{DIGEST.pattern})`\n\n"
+    rf"Source: `(?P<source>{SOURCE.pattern})` · \[Qualification run\]"
+    rf"\(https://github\.com/{GITHUB_REPO}/actions/runs/(?P<edge_run>[1-9][0-9]*)\)$",
+    re.MULTILINE,
+)
+IMAGE_MEDIA_TYPES = {
+    "application/vnd.oci.image.manifest.v1+json",
+    "application/vnd.docker.distribution.manifest.v2+json",
+}
+
+
+class PromotionError(RuntimeError):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise PromotionError(message)
+
+
+def command(*args, missing=None):
+    result = subprocess.run(args, capture_output=True, timeout=60, check=False)
+    if result.returncode != 0:
+        error = result.stderr.decode(errors="replace").strip()
+        if missing and missing.fullmatch(error):
+            return None
+        raise PromotionError(f"{args[0]} {args[1]} failed: {error}")
+    return result.stdout
+
+
+class Registry:
+    def __init__(self, repo):
+        self.repo = repo
+
+    def manifest(self, ref, optional=False):
+        image = f"{self.repo}{'@' if DIGEST.fullmatch(ref) else ':'}{ref}"
+        missing = None
+        if optional:
+            host, repo = self.repo.split("/", 1)
+            # With the pinned crane, only this Distribution error denotes an
+            # absent manifest. Auth, invalid responses and transport errors fail.
+            missing = re.compile(
+                rf"Error: fetching manifest {re.escape(image)}: GET https?://"
+                rf"{re.escape(host)}/v2/{re.escape(repo)}/manifests/{re.escape(ref)}:"
+                r" MANIFEST_UNKNOWN: [^\n]+"
+            )
+        raw = command("crane", "manifest", image, missing=missing)
+        if raw is None:
+            return None
+        return "sha256:" + hashlib.sha256(raw).hexdigest(), json.loads(raw).get("mediaType")
+
+    def config(self, digest):
+        return json.loads(command("crane", "config", f"{self.repo}@{digest}"))
+
+    def tag(self, digest, alias):
+        command("crane", "tag", f"{self.repo}@{digest}", alias)
+
+
+def github(path, paginate=False):
+    flags = ("--paginate", "--slurp") if paginate else ()
+    return json.loads(command("gh", "api", *flags, f"repos/{GITHUB_REPO}/{path}"))
+
+
+def read_aliases(registry, aliases, optional=False):
+    return tuple(
+        manifest[0] if (manifest := registry.manifest(alias, optional=optional)) else "absent"
+        for alias in aliases
+    )
+
+
+def receipt_tag(revision):
+    match = REVISION.fullmatch(revision)
+    require(match, "invalid Tentacle amd64 revision")
+    version, stamp = match.groups()
+    return f"rock/tentacle/{version}/amd64/{stamp}"
+
+
+def verify_receipt(api, release, digest):
+    match = RECEIPT.search(release.get("body") or "")
+    published = release.get("published_at") or ""
+    require(match and match["digest"] == digest and
+            release.get("tag_name") == receipt_tag(match["revision"]) and
+            not release.get("draft", True) and release.get("prerelease") is True and
+            PUBLISHED.fullmatch(published) and
+            release.get("author", {}).get("login") == "github-actions[bot]" and
+            {"sbom.spdx.json", "packages.tsv", "kubectl.txt"} <=
+            {a["name"] for a in release.get("assets", []) if a["size"] > 0},
+            "invalid or withdrawn edge inventory receipt")
+    subject = {key: match[key] for key in ("revision", "digest", "source", "edge_run")}
+    run = api(f"actions/runs/{subject['edge_run']}")
+    require(str(run.get("id")) == subject["edge_run"] and
+            run.get("path") == ".github/workflows/publish_edge.yaml" and
+            run.get("head_branch") == "main" and run.get("head_sha") == subject["source"] and
+            run.get("event") in {"push", "workflow_dispatch"} and run.get("conclusion") == "success" and
+            run.get("head_repository", {}).get("full_name") == GITHUB_REPO and
+            run.get("repository", {}).get("full_name") == GITHUB_REPO,
+            "untrusted edge workflow run")
+    obj = api(f"git/ref/tags/{quote(release['tag_name'], safe='')}")["object"]
+    require(obj.get("type") == "commit" and obj.get("sha") == subject["source"],
+            "edge inventory tag does not point to the recorded source")
+    return subject
+
+
+def find_receipt(releases, digest):
+    candidates = [release for release in releases
+                  if EDGE_TAG.fullmatch(release.get("tag_name") or "") and
+                  f"\nPull by digest: `{IMAGE_REPO}@{digest}`\n" in (release.get("body") or "")]
+    require(candidates, f"no published edge receipt for {digest}")
+    # Multiple builds can have the same manifest. Use the earliest published
+    # admission for a digest so a duplicate receipt cannot make an old digest newer.
+    return min(candidates, key=lambda release: release.get("published_at") or "")
+
+
+def check_revision(registry, revision, digest):
+    observed, media_type = registry.manifest(revision)
+    require(observed == digest, "revision digest no longer matches the pinned edge digest")
+    require(media_type in IMAGE_MEDIA_TYPES, "the pinned digest is not a single image manifest")
+
+
+def resolve(registry, api):
+    # Read the destination first. Any writer since that snapshot must either
+    # have admitted this exact digest or cause the compare-before-write to fail.
+    previous, compat = read_aliases(registry, BETA, optional=True)
+    require(previous == compat, "beta aliases disagree; rerun the original failed publish job")
+    digest, compat = read_aliases(registry, EDGE)
+    require(digest == compat, "edge aliases disagree")
+    releases = [release for page in api("releases?per_page=100", paginate=True) for release in page]
+    receipt = find_receipt(releases, digest)
+    subject = verify_receipt(api, receipt, digest)
+    check_revision(registry, subject["revision"], digest)
+    require(registry.manifest(digest)[0] == digest, "registry did not serve the pinned digest")
+    config = registry.config(digest)
+    labels = config.get("config", {}).get("Labels") or {}
+    require(config.get("os") == "linux" and config.get("architecture") == "amd64" and
+            labels.get("ceph") == "True" and
+            labels.get("org.opencontainers.image.version") == REVISION.fullmatch(subject["revision"])[1],
+            "not a linux/amd64 Tentacle image")
+    if previous not in ("absent", digest):
+        prior_receipt = find_receipt(releases, previous)
+        verify_receipt(api, prior_receipt, previous)
+        require(prior_receipt["published_at"] < receipt["published_at"],
+                "beta is not older than the sampled edge admission")
+    return dict(subject, previous=previous, image=f"{registry.repo}@{digest}",
+                state="no-change" if digest == previous else "qualify")
+
+
+def publish(registry, api, subject, smoke_result):
+    require(smoke_result == "success", "smoke did not succeed; no publication")
+    digest = subject["digest"]
+    previous = subject["previous"]
+    require(DIGEST.fullmatch(digest) and (previous == "absent" or DIGEST.fullmatch(previous)),
+            "invalid pinned or previous digest")
+    tag = receipt_tag(subject["revision"])
+    # Revalidate the immutable revision and its receipt, not the moving edge aliases.
+    release = api(f"releases/tags/{quote(tag, safe='')}")
+    observed = verify_receipt(api, release, digest)
+    require(all(subject[key] == value for key, value in observed.items()),
+            "edge receipt changed since resolution")
+    check_revision(registry, subject["revision"], digest)
+    current = read_aliases(registry, BETA, optional=True)
+    if current == (digest, digest):
+        return "already admitted; both beta aliases verified"
+    require(current in ((previous, previous), (digest, previous)),
+            f"beta changed since resolution: observed {current}; refusing to write")
+    record(f"Beta aliases before writes: `{BETA[0]}` = `{current[0]}`, "
+           f"`{BETA[1]}` = `{current[1]}`.")
+    # GHCR has no two-tag transaction. Do not guess or roll back a tag. If a
+    # write was interrupted, only the original qualified digest can finish it.
+    for alias, actual in zip(BETA, current):
+        if actual != digest:
+            registry.tag(digest, alias)
+            require(registry.manifest(alias)[0] == digest, f"post-write verification failed for {alias}")
+    require(read_aliases(registry, BETA) == (digest, digest), "post-write verification failed for beta pair")
+    return "promoted; both beta aliases verified"
+
+
+def record(message):
+    print(message, flush=True)
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with Path(summary).open("a") as file:
+            print(message, end="\n\n", file=file)
+
+
+def main(phase):
+    registry = Registry(IMAGE_REPO)
+    if phase == "resolve":
+        subject = resolve(registry, github)
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a") as file:
+            for key, value in subject.items():
+                print(f"{key}={value}", file=file)
+        record(f"Tentacle beta: **{subject['state']}** — `{subject['revision']}` at `{subject['image']}`. "
+               f"Previous beta: `{subject['previous']}`. Source: `{subject['source']}`. "
+               f"[Edge qualification](https://github.com/{GITHUB_REPO}/actions/runs/{subject['edge_run']}).")
+    elif phase == "publish":
+        subject = {key: os.environ[key.upper()] for key in
+                   ("revision", "digest", "source", "edge_run", "previous")}
+        # Printed before writes so an interrupted attempt retains its exact subject.
+        record(f"Tentacle beta writer for `{subject['revision']}` at `{IMAGE_REPO}@{subject['digest']}`. "
+               f"Expected previous beta: `{subject['previous']}`. Source: `{subject['source']}`. "
+               f"[Edge qualification](https://github.com/{GITHUB_REPO}/actions/runs/{subject['edge_run']}); "
+               f"[Cephadm smoke and diagnostics](https://github.com/{GITHUB_REPO}/actions/runs/"
+               f"{os.environ['GITHUB_RUN_ID']}) (suite revision `{os.environ['GITHUB_SHA']}`).")
+        result = publish(registry, github, subject, os.environ["SMOKE_RESULT"])
+        record(f"Tentacle beta: **{result}**. `{BETA[0]}` and `{BETA[1]}` → `{subject['digest']}`.")
+    else:
+        raise PromotionError("usage: promote-tentacle-beta {resolve,publish}")
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1] if len(sys.argv) == 2 else "")
+    except (PromotionError, subprocess.TimeoutExpired, OSError, ValueError, KeyError) as exc:
+        record(f"Tentacle beta failed: {exc}")
+        sys.exit(1)
