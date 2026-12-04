@@ -11,7 +11,7 @@ platforms:
 # main branch. They are built for Resolute (26.04).
 package-repositories:
   - type: apt
-    ppa: lmlogiudice/ceph-lp2166817-updates
+    ppa: lmlogiudice/ceph-lp2166817-proposed
     priority: always
 
 services:
