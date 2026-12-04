@@ -17,23 +17,7 @@ defaults:
     shell: bash --noprofile --norc -eo pipefail -x {0}
 
 jobs:
-  # The new workflow cannot be dispatched directly until it lands on main.
-  # Use this existing workflow for a trusted, pre-merge run of PR #104 only.
-  cephadm-pr104-smoke:
-    if: >-
-      github.event_name == 'workflow_dispatch' &&
-      github.repository == 'canonical/ceph-containers' &&
-      github.ref == 'refs/heads/test/cephadm-feature-smoke'
-    permissions:
-      contents: read
-    uses: ./.github/workflows/cephadm_feature_smoke.yaml
-    with:
-      image: ghcr.io/canonical/ceph@sha256:b97af2191cfb61ab931c10a68214a2a0377d37101ce5cee827c36f8fe27256e5
-
   build-rock:
-    if: >-
-      github.event_name != 'workflow_dispatch' ||
-      github.ref != 'refs/heads/test/cephadm-feature-smoke'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -61,9 +45,6 @@ jobs:
           path: ${{ steps.rockcraft.outputs.rock }} 
 
   flake8-lint:
-    if: >-
-      github.event_name != 'workflow_dispatch' ||
-      github.ref != 'refs/heads/test/cephadm-feature-smoke'
     runs-on: ubuntu-latest
     name: Lint
     steps:
