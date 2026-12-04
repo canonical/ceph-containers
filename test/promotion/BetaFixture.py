@@ -14,7 +14,8 @@ class BetaFixture:
 
     @keyword
     def configure_beta_fixture(self, repo):
-        path = Path(__file__).resolve().parents[2] / "scripts/promote-tentacle-beta"
+        root = Path(__file__).resolve().parents[2]
+        path = root / "scripts/promote-tentacle-beta"
         assert path.is_file(), "Production beta helper is missing"
         self.beta = SimpleNamespace(**runpy.run_path(str(path)))
         self.registry = self.beta.Registry(repo)
@@ -47,7 +48,8 @@ class BetaFixture:
             "body": (f"Image revision: `ghcr.io/canonical/ceph:{revision}`\n\n"
                      f"Pull by digest: `ghcr.io/canonical/ceph@{digest}`\n\n"
                      f"Source: `{source}` · [Qualification run]"
-                     f"(https://github.com/canonical/ceph-containers/actions/runs/{run})\n"),
+                     "(https://github.com/canonical/ceph-containers"
+                     f"/actions/runs/{run})\n"),
             "assets": [{"name": name, "size": 1} for name in
                        ("sbom.spdx.json", "packages.tsv", "kubectl.txt")],
         })
@@ -74,8 +76,11 @@ class BetaFixture:
                 raise self.beta.PromotionError("registry denied the request")
             return manifest(tag, optional=optional)
 
-        with (patch.object(self.registry, "manifest", read),
-              patch.object(self.registry, "tag", side_effect=AssertionError("resolve must not write"))):
+        no_write = AssertionError("resolve must not write")
+        with (
+            patch.object(self.registry, "manifest", read),
+            patch.object(self.registry, "tag", side_effect=no_write),
+        ):
             return self.beta.resolve(self.registry, self.api)
 
     @keyword
@@ -86,7 +91,8 @@ class BetaFixture:
     def the_tick_should_test(self, revision, digest):
         assert self.subject["state"] == "qualify", self.subject
         assert self.subject["revision"] == revision, self.subject
-        assert self.subject["image"] == f"{self.registry.repo}@{digest}", self.subject
+        expected_image = f"{self.registry.repo}@{digest}"
+        assert self.subject["image"] == expected_image, self.subject
 
     @keyword
     def the_tick_should_be_no_change(self):
@@ -94,7 +100,8 @@ class BetaFixture:
 
     @keyword
     def a_fresh_tick_completes_successfully(self):
-        self.beta.publish(self.registry, self.api, self.resolve_tick(), "success")
+        subject = self.resolve_tick()
+        self.beta.publish(self.registry, self.api, subject, "success")
 
     @keyword
     def publication_is_attempted(self, outcome):

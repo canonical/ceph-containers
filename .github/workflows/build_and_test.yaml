@@ -145,7 +145,7 @@ jobs:
           ./test/scripts/cephadm_helper.sh runOnHost cephadm0 wait_num_objs osd 3 
 
   RookTest:
-    needs: build-rock
+    needs: [build-rock, flake8-lint]
     # Minikube action only works on Jammy. 
     runs-on: ubuntu-22.04
 
