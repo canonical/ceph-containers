@@ -363,10 +363,27 @@ rm /mnt/smoke/probe
 
     @keyword("the authenticated dashboard health API responds successfully")
     def verify_dashboard(self):
-        self.cluster.node(
+        response = self.cluster.node(
             self.cluster.nodes[0], *self.dashboard_curl,
             "-H", f"Authorization: Bearer {self.dashboard_token}",
+            "--write-out", r"\n%{http_code}",
             f"{self.dashboard_url}/api/health/minimal", sensitive=True)
+        body, _, status = response.rpartition("\n")
+        if status != "200":
+            code = status if re.fullmatch(r"[0-9]{3}", status) else "unknown"
+            raise RuntimeError(f"Dashboard health API returned HTTP {code}, "
+                               "expected 200")
+        try:
+            result = json.loads(body)
+        except ValueError:
+            raise RuntimeError("Dashboard health API did not return JSON") \
+                from None
+        health = result.get("health") if isinstance(result, dict) else None
+        health_status = None
+        if isinstance(health, dict):
+            health_status = health.get("status")
+        if not isinstance(health_status, str) or not health_status.strip():
+            raise RuntimeError("Dashboard health response lacks health.status")
 
     @keyword("the Prometheus manager module is enabled")
     def enable_prometheus(self):

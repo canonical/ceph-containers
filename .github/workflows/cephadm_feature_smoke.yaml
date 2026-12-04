@@ -8,6 +8,11 @@ on:
         description: 'Public Ceph image tag or digest (e.g. ghcr.io/canonical/ceph:tentacle-edge)'
         required: true
         type: string
+  workflow_call:
+    inputs:
+      image:
+        required: true
+        type: string
 
 permissions:
   contents: read
