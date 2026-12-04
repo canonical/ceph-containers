@@ -146,7 +146,7 @@ function deploy_osd() {
   # cephadm refreshes device inventory on a periodic timer; LXD-attached
   # block volumes don't appear immediately. Poll for at least 3 available
   # devices before issuing the OSD apply, to surface inventory issues
-  # earlier and avoid a silent timeout in wait_num_objs later.
+  # earlier and avoid a silent timeout in wait_osds_ready later.
   local available=0
   for i in {1..20}; do
     sleep 15
@@ -171,24 +171,30 @@ function get_num_objs() {
     sudo cephadm shell -- ceph status -f json | jq -r ".${what}map | .num_${what}s"
 }
 
-function wait_num_objs() {
-  local what=${1:?missing}
-  local expect=${2:?missing}
-  
+function test_restful_cert() {
+  local image=${1:?missing image}
+  sudo cephadm --image "$image" shell -- ceph mgr module enable restful
+  sudo cephadm --image "$image" shell -- ceph restful create-self-signed-cert
+}
+
+function wait_osds_ready() {
+  local expect=${1:?missing count} image=${2:?missing image} counts i
+  local -a cli=(sudo cephadm --image "$image" shell -- ceph)
   for i in {1..15}; do
-    num_objs=$( get_num_objs $what )
-    if [ "$num_objs" == "$expect" ]; then
-      break
-    else
-      echo "$what $expect, got $num_objs..."
-      sleep 30s
-    fi
+    # All three counts must match in the same OSD map, not on separate polls.
+    counts=$("${cli[@]}" status -f json | jq -c '.osdmap | [.num_osds, .num_up_osds, .num_in_osds]')
+    echo "OSDs [total, up, in]: $counts"
+    [[ $counts == "[$expect,$expect,$expect]" ]] && return 0
+    sleep 30s
   done
 
-  if [ "$num_objs" != "$expect" ]; then
-    echo "Timedout waiting for $what to reach $expect count"
-    exit 1
-  fi
+  echo "Timed out waiting for $expect OSDs up and in (last: $counts)" >&2
+  # `orch apply` only schedules the spec. Capture reconciliation events before CI discards the VM.
+  sudo timeout 45s "${cli[@]:1}" health detail || true
+  sudo timeout 45s "${cli[@]:1}" orch ls --service_name osd.all-available-devices --format yaml || true
+  sudo timeout 45s "${cli[@]:1}" orch device ls --wide || true
+  sudo timeout 45s "${cli[@]:1}" log last 100 info cephadm || true
+  return 1
 }
 
 function test_num_objs() {

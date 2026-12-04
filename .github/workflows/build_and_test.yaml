@@ -115,6 +115,9 @@ jobs:
 
           ./test/scripts/cephadm_helper.sh runOnHost cephadm0 deploy_cephadm localhost:5000/canonical/ceph:latest
 
+      - name: Verify restful can generate a self-signed certificate
+        run: ./test/scripts/cephadm_helper.sh runOnHost cephadm0 test_restful_cert localhost:5000/canonical/ceph:latest
+
       - name: Add storage to machine
         run: |
           ./test/scripts/cephadm_helper.sh add_storage_devices
@@ -122,7 +125,7 @@ jobs:
       - name: Deploy osd service 
         run: |
           ./test/scripts/cephadm_helper.sh runOnHost cephadm0 deploy_osd 
-          ./test/scripts/cephadm_helper.sh runOnHost cephadm0 wait_num_objs osd 3 
+          ./test/scripts/cephadm_helper.sh runOnHost cephadm0 wait_osds_ready 3 localhost:5000/canonical/ceph:latest
 
   RookTest:
     needs: build-rock

@@ -20,6 +20,12 @@ services:
 parts:
     ceph:
         plugin: nil
+        build-packages: [patch]
+        overlay-script: |
+          set -eu
+          for fix in squid-drivegroup-str squid-restful-crypto; do
+            patch --batch --forward --fuzz=0 --no-backup-if-mismatch -p1 -d "$CRAFT_OVERLAY" < "$CRAFT_PROJECT_DIR/patches/$fix.patch"
+          done
         override-build: |
           # Read the installed overlay package, not the builder's apt candidate.
           pkg=$(dpkg-query --admindir="$CRAFT_OVERLAY/var/lib/dpkg" -W -f='${Version}' ceph-common)

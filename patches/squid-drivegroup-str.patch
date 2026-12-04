@@ -1,0 +1,17 @@
+Squid 19.2.3 on Noble: avoid serializing the entire drive group as YAML
+when cephadm formats it for logs. In a ceph-mgr subinterpreter the dumper
+can raise TypeError, including in the reconciliation exception handler.
+Use the existing service summary for str(); leave repr and serialization
+alone. Remove when the packaged OSD reconciliation path is fixed.
+
+--- a/usr/lib/python3/dist-packages/ceph/deployment/drive_group.py
++++ b/usr/lib/python3/dist-packages/ceph/deployment/drive_group.py
+@@ -168,3 +168,8 @@ class DriveGroupSpec(ServiceSpec):
++    def __str__(self) -> str:
++        # Log formatting must not invoke ServiceSpec.__repr__'s YAML dumper
++        # in the ceph-mgr Python subinterpreter.
++        return self.one_line_str()
++
+     _supported_features = [
+         "encrypted", "tpm2", "block_wal_size", "osds_per_device",
+         "db_slots", "wal_slots", "block_db_size", "placement", "service_id", "service_type",
