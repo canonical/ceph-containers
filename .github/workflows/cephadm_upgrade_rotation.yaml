@@ -1,13 +1,13 @@
 name: Cephadm upgrade and CephX rotation
-run-name: Cephadm upgrade ${{ inputs.from_image }} to ${{ inputs.to_image }}
+run-name: Cephadm upgrade ${{ inputs.from_image || 'from selected stable' }} to ${{ inputs.to_image }}
 
 on:
   workflow_dispatch:
     inputs:
       from_image:
-        description: 'Public stable Ceph image reference (prefer a digest)'
+        description: 'Optional source image override; omit to select a same-series baseline'
         type: string
-        required: true
+        required: false
       to_image:
         description: 'Public candidate Ceph image reference (prefer a digest)'
         type: string
@@ -16,7 +16,7 @@ on:
     inputs:
       from_image:
         type: string
-        required: true
+        required: false
       to_image:
         type: string
         required: true

@@ -15,26 +15,32 @@ without the earlier phases passing.
 ```sh
 uvx --with tox-uv tox -e key-rotation-dryrun
 
-CEPH_FROM_IMAGE=ghcr.io/canonical/ceph:squid \
 CEPH_TO_IMAGE=ghcr.io/canonical/ceph:tentacle-edge \
   uvx --with tox-uv tox -e key-rotation
 ```
 
-Use a supported upgrade pair and prefer immutable digests. The launcher resolves
-both references before starting VMs and rejects an identical pair. The source
-must identify its Ceph version in OCI metadata for guest selection. The target
-must carry `ceph=True`; older stable Squid can be bootstrapped from its explicit
-image reference without that label. Run on a dedicated LXD host with initialized
+Without `CEPH_FROM_IMAGE`, the runner selects the newest older published stable
+image in the destination's release series from `ghcr.io/canonical/ceph`. Only
+when that series has **no** Canonical stable tags does it use the immediately
+previous upstream point release from `quay.io/ceph/ceph`. Edge, hotfix, and
+revision tags do not count as stable. If Canonical has stable tags but none is
+older, selection fails and asks for an explicit source; registry failures do
+not trigger fallback.
+
+Set `CEPH_FROM_IMAGE` to override the source. Explicit pairs are forwarded to
+Cephadm without the automatic same-series or version-order checks. Both images
+are resolved to Linux/AMD64 manifest digests before VM setup. The target must
+carry `ceph=True`; the source need not. Run on a dedicated LXD host with initialized
 `default` storage, KVM, Rockcraft, 8 CPUs, at least 24 GiB total and 20 GiB
 available RAM, and 50 GiB free storage. Only fixture operations use sudo. The
 printed report directory contains the images, reports, rotation inventory and
 redacted diagnostics; the suite removes its VMs, disks and bridge on teardown.
 Set `CEPH_LOG_DIR` to choose the report location.
 
-GitHub Actions takes `from_image` and `to_image` in the **Cephadm upgrade and
-CephX rotation** workflow. Neither image is rebuilt. Ordinary PR canaries don't
-run rotation. There is a separate branch-only manual Canary entry point for
-pre-merge validation of #106 with an explicit Squid-to-Tentacle digest pair.
+In **Cephadm upgrade and CephX rotation**, `to_image` is required and
+`from_image` is optional. Neither image is rebuilt. Ordinary PR canaries don't
+run rotation. The branch-only pre-merge entry point supplies a pinned Tentacle
+candidate and uses the same automatic source selection.
 
 ## Scope
 

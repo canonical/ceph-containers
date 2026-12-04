@@ -236,7 +236,8 @@ class Cluster:
             image_reference(self.requested_image)
             info = json.loads(self.cmd.run([
                 "rockcraft.skopeo", "--override-arch", "amd64", "inspect",
-                "--no-tags", f"docker://{self.requested_image}"]))
+                "--retry-times", "3", "--no-tags",
+                f"docker://{self.requested_image}"]))
             if (info.get("Architecture") != "amd64"
                     or info.get("Os") != "linux"):
                 raise RuntimeError("Expected a linux/amd64 candidate image")
@@ -249,6 +250,7 @@ class Cluster:
                 "source_image": pinned,
                 "source_version": (info.get("Labels") or {}).get(
                     "org.opencontainers.image.version"),
+                "source_series": (info.get("Labels") or {}).get("CEPH_REF"),
                 "platform": "linux/amd64",
             }
             return f"docker://{pinned}"
@@ -260,7 +262,7 @@ class Cluster:
                                 "sha256": digest.hexdigest()}
         return f"oci-archive:{self.rock}"
 
-    def provision(self):
+    def provision(self, source=None):
         memory = int(next(
             line.split()[1]
             for line in Path("/proc/meminfo").read_text().splitlines()
@@ -269,8 +271,9 @@ class Cluster:
                        shutil.disk_usage("/var/snap/lxd/common").free,
                        os.access("/dev/kvm", os.R_OK | os.W_OK))
         # Resolve before creating VMs, and never re-read a mutable source tag.
-        with self.cmd.activity("Resolving the candidate image"):
-            source = self.resolve_source()
+        if source is None:
+            with self.cmd.activity("Resolving the candidate image"):
+                source = self.resolve_source()
         (self.output / "candidate.json").write_text(
             json.dumps(self.source_metadata, indent=2))
         self.lxc("network", "create", self.network, "ipv4.address=auto",

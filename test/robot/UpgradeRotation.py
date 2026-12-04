@@ -11,6 +11,8 @@ from robot.api.deco import keyword, library
 from CephadmSteps import CephadmSteps
 from cephadm_fixture import (Cluster, GIB, WORK, daemons_ready,
                              image_reference, osds_ready, wait_for)
+from rotation_images import (CANONICAL, SERIES, baseline_reference,
+                             point_release, resolve_upgrade_image)
 
 
 CORE = {"mon": 3, "mgr": 2, "osd": 3}
@@ -18,15 +20,14 @@ WORKLOADS = {"mds": 1, "rgw": 1, "nfs": 1, "iscsi": 1,
              "rbd-mirror": 2, "cephfs-mirror": 1}
 CLIENT_DAEMONS = set(WORKLOADS) - {"mds"} | {"crash", "ceph-exporter"}
 UPGRADE_TIMEOUT = 2700
-BOOTSTRAP_GUESTS = {"19": "ubuntu:24.04", "20": "ubuntu:26.04"}
+BOOTSTRAP_GUESTS = {"squid": "ubuntu:24.04", "tentacle": "ubuntu:26.04"}
 
 
-def guest_image_for(version):
-    prefix = re.match(r"^([0-9]+)\.[0-9]+\.[0-9]+(?:$|[+~._-])", version or "")
-    if not prefix or prefix[1] not in BOOTSTRAP_GUESTS:
-        raise RuntimeError("Source image must identify itself as Squid or "
-                           "Tentacle for a matching cephadm bootstrap")
-    return BOOTSTRAP_GUESTS[prefix[1]]
+def guest_image_for(version, series=None):
+    detected = point_release(version)
+    if detected:
+        series = SERIES.get(detected[0], series)
+    return BOOTSTRAP_GUESTS.get(series, "ubuntu:26.04")
 
 
 def entity_for(row):
@@ -45,7 +46,8 @@ def entity_for(row):
 class UpgradeRotation(CephadmSteps):
     @keyword("Provision From Image")
     def provision_from(self, from_image, to_image, output):
-        image_reference(from_image)
+        if from_image:
+            image_reference(from_image)
         image_reference(to_image)
         if os.geteuid() != 0:
             raise RuntimeError("The live LXD fixture needs sudo")
@@ -54,22 +56,31 @@ class UpgradeRotation(CephadmSteps):
                              if line.startswith("MemAvailable:"))) * 1024
         if available < 20 * GIB:
             raise RuntimeError("The three-VM lab needs 20 GiB available RAM")
-        # Resolve both tags before touching LXD. The older published Squid
-        # lacks ceph=True but is usable when explicitly passed to bootstrap.
+        # Resolve both images before touching LXD. Explicit pairs are passed
+        # through to Cephadm without the automatic selection constraints.
         target = Cluster(None, Path(output), image=to_image)
-        target_source = target.resolve_source()
-        self.target_source = target_source
+        self.target_source = resolve_upgrade_image(target)
+        target_version = target.source_metadata.get("source_version")
+        selected_by = "explicit"
+        if not from_image:
+            from_image, selected_by = self._automatic_baseline(
+                target, target_version)
         self.cluster = Cluster(None, Path(output), image=from_image,
                                require_label=False, progress=logger.console)
-        source = self.cluster.resolve_source()
-        if source.rsplit("@", 1)[1] == target_source.rsplit("@", 1)[1]:
-            raise RuntimeError("Upgrade requires two different image digests")
-        self.cluster.requested_image = source.removeprefix("docker://")
-        source_version = self.cluster.source_metadata.get("source_version")
-        guest = guest_image_for(source_version)
+        source = resolve_upgrade_image(self.cluster)
+        meta = self.cluster.source_metadata
+        source_version = meta.get("source_version")
+        if selected_by != "explicit":
+            start = point_release(source_version)
+            end = point_release(target_version)
+            if not start or not end or start[:2] != end[:2] or start >= end:
+                raise RuntimeError("Resolved baseline is not an older point "
+                                   "release in the candidate series")
+        meta["selected_by"] = selected_by
+        guest = guest_image_for(source_version, meta.get("source_series"))
         self.cluster.guest_image = guest
-        logger.console(f"[fixture] {guest} guest for Ceph {source_version}")
-        self.cluster.provision()
+        logger.console(f"[fixture] {selected_by}: {source}; guest {guest}")
+        self.cluster.provision(source=source)
         self.provisioned = True
         c = self.cluster
         self.fsid = c.ceph_json("status")["fsid"]
@@ -79,6 +90,22 @@ class UpgradeRotation(CephadmSteps):
         self.expected = set()
         self.test_id = uuid.uuid4().hex[:12]
         self.start_scenario()
+
+    def _automatic_baseline(self, target, target_version):
+        point = point_release(target_version)
+        if not point or point[0] not in SERIES:
+            raise RuntimeError("Unknown candidate series; set from_image")
+        raw = target.cmd.run(["rockcraft.skopeo", "list-tags", "--retry-times",
+                              "3", f"docker://{CANONICAL}"])
+        tags = json.loads(raw)["Tags"]
+        alias = SERIES[point[0]]
+        alias_version = None
+        if alias in tags:
+            stable = Cluster(None, target.output, image=f"{CANONICAL}:{alias}",
+                             require_label=False)
+            resolve_upgrade_image(stable)
+            alias_version = stable.source_metadata.get("source_version")
+        return baseline_reference(target_version, tags, alias_version)
 
     def _ceph_private(self, *args):
         return self.cluster.ceph(*args, sensitive=True)
