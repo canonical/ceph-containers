@@ -168,7 +168,9 @@ class Commands:
 
 
 class Cluster:
-    def __init__(self, rock, output, image=None, progress=None):
+    def __init__(self, rock, output, image=None, progress=None,
+                 require_label=True):
+        self.require_label = require_label
         self.rock = rock
         self.requested_image = image
         self.source_metadata = {}
@@ -237,7 +239,8 @@ class Cluster:
             if (info.get("Architecture") != "amd64"
                     or info.get("Os") != "linux"):
                 raise RuntimeError("Expected a linux/amd64 candidate image")
-            if (info.get("Labels") or {}).get("ceph") != "True":
+            if (self.require_label
+                    and (info.get("Labels") or {}).get("ceph") != "True"):
                 raise RuntimeError("Candidate lacks cephadm's ceph=True label")
             pinned = pinned_reference(self.requested_image, info["Digest"])
             self.source_metadata = {"requested_image": self.requested_image,
@@ -315,7 +318,16 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
                   timeout=300, label="Starting the fixture registry")
         wait_for("registry", lambda: self.node(
             seed, "curl", "-fsS", f"http://{registry}/v2/") == "{}")
-        tagged = f"{registry}/canonical/ceph:candidate"
+        self.image = self.stage_image(source, "candidate", self.require_label)
+        (self.output / "candidate.json").write_text(json.dumps({
+            **self.source_metadata, "image": self.image,
+            "manifest_digest": self.image.split("@", 1)[1],
+            "nodes": self.ips}, indent=2))
+        self.bootstrap_smoke(seed)
+
+    def stage_image(self, source, tag, require_label=True):
+        registry = f"{self.ips[self.nodes[0]]}:5000"
+        tagged = f"{registry}/canonical/ceph:{tag}"
         self.cmd.run(["rockcraft.skopeo", "--insecure-policy",
                       "--override-arch", "amd64", "copy",
                       "--dest-tls-verify=false", source,
@@ -324,13 +336,16 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
         image_info = json.loads(self.cmd.run([
             "rockcraft.skopeo", "inspect", "--no-tags", "--tls-verify=false",
             f"docker://{tagged}"]))
-        if (image_info.get("Labels") or {}).get("ceph") != "True":
+        if (require_label
+                and (image_info.get("Labels") or {}).get("ceph") != "True"):
             raise RuntimeError("Candidate lacks cephadm's ceph=True label")
-        self.image = pinned_reference(tagged, image_info["Digest"])
-        (self.output / "candidate.json").write_text(json.dumps({
-            **self.source_metadata, "image": self.image,
-            "manifest_digest": image_info["Digest"],
-            "nodes": self.ips}, indent=2))
+        _, separator, digest = source.partition("@")
+        if source.startswith("docker://") and separator:
+            if digest != image_info["Digest"]:
+                raise RuntimeError("Registry copy changed the image digest")
+        return pinned_reference(tagged, image_info["Digest"])
+
+    def bootstrap_smoke(self, seed):
         self.node(seed, "cephadm", "--image", self.image, "bootstrap",
                   "--mon-ip", self.ips[seed], "--skip-dashboard",
                   "--skip-monitoring-stack", timeout=900,

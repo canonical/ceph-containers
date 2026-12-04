@@ -17,8 +17,20 @@ defaults:
     shell: bash --noprofile --norc -eo pipefail -x {0}
 
 jobs:
-  # The new workflow cannot be dispatched directly until it lands on main.
-  # Use this existing workflow for a trusted, pre-merge run of PR #104 only.
+  # The new rotation workflow cannot be dispatched before it lands on main.
+  cephadm-pr106-rotation:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'canonical/ceph-containers' &&
+      github.ref == 'refs/heads/test/cephadm-upgrade-rotation-validation'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/cephadm_upgrade_rotation.yaml
+    with:
+      from_image: ghcr.io/canonical/ceph@sha256:94c924af134c76792ad4784e08ab9d0fa95514ae75e8dd73a87d31afc7b757d3
+      to_image: ghcr.io/canonical/ceph@sha256:0db0739cc5aaf0b1f1af9203666edc0a36843e1752c3b3986b666714957f8af3
+
+  # Temporary pre-merge route retained from PR #104.
   cephadm-pr104-smoke:
     if: >-
       github.event_name == 'workflow_dispatch' &&
@@ -33,7 +45,8 @@ jobs:
   build-rock:
     if: >-
       github.event_name != 'workflow_dispatch' ||
-      github.ref != 'refs/heads/test/cephadm-feature-smoke'
+      (github.ref != 'refs/heads/test/cephadm-feature-smoke' &&
+       github.ref != 'refs/heads/test/cephadm-upgrade-rotation-validation')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -63,7 +76,8 @@ jobs:
   flake8-lint:
     if: >-
       github.event_name != 'workflow_dispatch' ||
-      github.ref != 'refs/heads/test/cephadm-feature-smoke'
+      (github.ref != 'refs/heads/test/cephadm-feature-smoke' &&
+       github.ref != 'refs/heads/test/cephadm-upgrade-rotation-validation')
     runs-on: ubuntu-latest
     name: Lint
     steps:
