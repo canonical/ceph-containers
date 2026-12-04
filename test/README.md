@@ -16,6 +16,8 @@ The host needs sudo, an initialized LXD `default` storage pool, Rockcraft,
 KVM, 8 CPUs, 24 GiB RAM and 50 GiB of free storage. Install LXD on `5.21/stable`
 before installing Rockcraft. The fixture launches three Resolute guests with
 2 vCPUs, 6 GiB RAM, a 15 GiB root disk and one 8 GiB data disk each.
+The disposable cluster uses an eight-PG default and disables PG autoscaling to
+keep pools small between scenarios. The monitor's PG safety limit is unchanged.
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/) if it is
 not already available. From the repository root, use its `uvx` command to run

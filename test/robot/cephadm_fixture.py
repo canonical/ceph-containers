@@ -336,9 +336,11 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
                   "--skip-monitoring-stack", timeout=900,
                   label="Bootstrapping Cephadm")
         self.pin_image()
-        # Leave space for later service pools on the three OSDs without
-        # loosening the monitor's PG limit or disabling autoscaling.
-        self.ceph("config", "set", "global", "mon_target_pg_per_osd", "32")
+        # Keep this three-OSD fixture's tiny pools from growing between
+        # scenarios. Set the default for service-created pools before turning
+        # off autoscaling; leave the monitor's PG safety limit unchanged.
+        self.ceph("config", "set", "mon", "osd_pool_default_pg_num", "8")
+        self.ceph("osd", "pool", "set", "noautoscale")
         public_key = self.ceph("cephadm", "get-pub-key")
         for name in self.nodes[1:]:
             self.node(name, "bash", "-c",
