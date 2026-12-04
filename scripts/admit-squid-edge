@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Called by the serialized stable/squid publisher, after qualification and inventory.
+set -euo pipefail
+assets=${1:?expected inventory directory}
+repo=ghcr.io/canonical/ceph
+stamp=${REVISION#"$VERSION"-"$TARGET_ARCH"-}
+[[ $TARGET_ARCH =~ ^[a-z0-9]+$ ]]
+[[ $VERSION == 19.2.3 && $stamp =~ ^[0-9]{8}T[0-9]{9}Z$ && $REVISION == "$VERSION-$TARGET_ARCH-$stamp" ]]
+[[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
+tag=rock/squid/$VERSION/$TARGET_ARCH/$stamp
+head=$(git ls-remote --exit-code origin refs/heads/stable/squid | cut -f1)
+if [[ $head != "$GITHUB_SHA" ]]; then
+    echo 'Skipped edge update: stable/squid has advanced.' >> "$GITHUB_STEP_SUMMARY"
+    exit 0
+fi
+observed=$("${SKOPEO:-skopeo}" inspect --raw "docker://$repo:$REVISION" | sha256sum)
+[[ ${observed%% *} == "${DIGEST#sha256:}" ]]
+files=("$assets/sbom.spdx.json" "$assets/packages.tsv" "$assets/kubectl.txt")
+for file in "${files[@]}"; do test -s "$file"; done
+notes=$(mktemp)
+trap 'rm -f "$notes"' EXIT
+printf 'Image revision: `%s:%s`\n\nPull by digest: `%s@%s`\n\nSource: `%s` · [Qualification run](%s/%s/actions/runs/%s)\n\nAssets: SPDX SBOM, Ubuntu package versions and architectures, and kubectl binary/build metadata.\n' \
+    "$repo" "$REVISION" "$repo" "$DIGEST" "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > "$notes"
+# Recover a draft from a failed upload without touching a published release.
+if existing=$(gh release view "$tag" --json isDraft,targetCommitish 2>/dev/null); then
+    jq -e --arg sha "$GITHUB_SHA" '.isDraft and .targetCommitish == $sha' <<< "$existing" >/dev/null
+else
+    gh release create "$tag" --target "$GITHUB_SHA" --draft --prerelease --latest=false \
+        --title "Squid $VERSION — $stamp ($TARGET_ARCH)" --notes-file "$notes"
+fi
+gh release upload "$tag" "${files[@]}" --clobber
+bash scripts/tag-squid-edge "$repo" "$DIGEST" "$TARGET_ARCH"
+printf 'release=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+printf 'Published edge aliases at `%s`; release `%s`.\n' "$DIGEST" "$tag" >> "$GITHUB_STEP_SUMMARY"

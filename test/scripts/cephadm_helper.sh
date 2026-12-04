@@ -59,10 +59,45 @@ function install_apt() {
     DEBIAN_FRONTEND=noninteractive sudo apt install $PACKAGES -y 
 }
 
+function capture_bootstrap_diagnostics() {
+    # Diagnostic-only: dump mgr state and logs to help diagnose the
+    # PyO3 / "subinterpreters" failure when `mgr module enable cephadm`
+    # aborts during `cephadm bootstrap`. Does not attempt to fix anything.
+    echo "=== capture_bootstrap_diagnostics: ceph mgr module ls ==="
+    sudo cephadm shell -- ceph mgr module ls || echo "(ceph mgr module ls failed)"
+
+    echo "=== capture_bootstrap_diagnostics: cephadm ls ==="
+    sudo cephadm ls || echo "(cephadm ls failed)"
+
+    echo "=== capture_bootstrap_diagnostics: ceph-mgr daemon log files ==="
+    # /var/log/ceph/<fsid>/ceph-mgr.<host>.<rand>.log holds the Python
+    # traceback for the failed module load.
+    local mgr_logs
+    mgr_logs=$(sudo find /var/log/ceph -maxdepth 2 -type f -name 'ceph-mgr.*.log' 2>/dev/null || true)
+    if [ -n "$mgr_logs" ]; then
+        for f in $mgr_logs; do
+            echo "--- $f ---"
+            sudo cat "$f" || echo "(could not read $f)"
+        done
+    else
+        echo "(no /var/log/ceph/*/ceph-mgr.*.log files found)"
+    fi
+
+    echo "=== capture_bootstrap_diagnostics: journalctl ceph-*@mgr.* ==="
+    sudo journalctl --no-pager -n 200 -u 'ceph-*@mgr.*' || echo "(journalctl failed)"
+}
+
 function bootstrap() {
     local image="${1:?missing}"
     local ip="${2:?missing}"
-    sudo cephadm --image $image bootstrap --mon-ip $ip --single-host-defaults --skip-dashboard --skip-monitoring-stack
+    # Run cephadm bootstrap in a subshell so we can capture diagnostics on
+    # failure without losing the original non-zero exit code.
+    sudo cephadm --image "$image" bootstrap --mon-ip "$ip" --single-host-defaults --skip-dashboard --skip-monitoring-stack || {
+        rc=$?
+        echo "cephadm bootstrap failed with exit code $rc; capturing diagnostics" >&2
+        capture_bootstrap_diagnostics || true
+        exit "$rc"
+    }
     df -H
 }
 
@@ -111,7 +146,7 @@ function deploy_osd() {
   # cephadm refreshes device inventory on a periodic timer; LXD-attached
   # block volumes don't appear immediately. Poll for at least 3 available
   # devices before issuing the OSD apply, to surface inventory issues
-  # earlier and avoid a silent timeout in wait_num_objs later.
+  # earlier and avoid a silent timeout in wait_osds_ready later.
   local available=0
   for i in {1..20}; do
     sleep 15
@@ -136,24 +171,30 @@ function get_num_objs() {
     sudo cephadm shell -- ceph status -f json | jq -r ".${what}map | .num_${what}s"
 }
 
-function wait_num_objs() {
-  local what=${1:?missing}
-  local expect=${2:?missing}
-  
+function test_restful_cert() {
+  local image=${1:?missing image}
+  sudo cephadm --image "$image" shell -- ceph mgr module enable restful
+  sudo cephadm --image "$image" shell -- ceph restful create-self-signed-cert
+}
+
+function wait_osds_ready() {
+  local expect=${1:?missing count} image=${2:?missing image} counts i
+  local -a cli=(sudo cephadm --image "$image" shell -- ceph)
   for i in {1..15}; do
-    num_objs=$( get_num_objs $what )
-    if [ "$num_objs" == "$expect" ]; then
-      break
-    else
-      echo "$what $expect, got $num_objs..."
-      sleep 30s
-    fi
+    # All three counts must match in the same OSD map, not on separate polls.
+    counts=$("${cli[@]}" status -f json | jq -c '.osdmap | [.num_osds, .num_up_osds, .num_in_osds]')
+    echo "OSDs [total, up, in]: $counts"
+    [[ $counts == "[$expect,$expect,$expect]" ]] && return 0
+    sleep 30s
   done
 
-  if [ "$num_objs" != "$expect" ]; then
-    echo "Timedout waiting for $what to reach $expect count"
-    exit 1
-  fi
+  echo "Timed out waiting for $expect OSDs up and in (last: $counts)" >&2
+  # `orch apply` only schedules the spec. Capture reconciliation events before CI discards the VM.
+  sudo timeout 45s "${cli[@]:1}" health detail || true
+  sudo timeout 45s "${cli[@]:1}" orch ls --service_name osd.all-available-devices --format yaml || true
+  sudo timeout 45s "${cli[@]:1}" orch device ls --wide || true
+  sudo timeout 45s "${cli[@]:1}" log last 100 info cephadm || true
+  return 1
 }
 
 function test_num_objs() {

@@ -1,0 +1,37 @@
+On Noble, importing OpenSSL from the restful manager subinterpreter can
+fail before the module registers any commands. Reuse the subprocess
+helper shipped by Ubuntu's python3-ceph-common pyo3-fix.patch. It uses
+the same RSA size, signature algorithm, validity and serial generation.
+
+--- a/usr/share/ceph/mgr/restful/module.py
++++ b/usr/share/ceph/mgr/restful/module.py
+@@ -21,3 +21,3 @@
+ from pecan import jsonify, make_app
+-from OpenSSL import crypto
++from ceph.cryptotools.remote import ProcessCryptoCaller
+ from pecan.rest import RestController
+@@ -404,19 +404,5 @@ def create_self_signed_cert(self):
+-        # create a key pair
+-        pkey = crypto.PKey()
+-        pkey.generate_key(crypto.TYPE_RSA, 2048)
+-
+-        # create a self-signed cert
+-        cert = crypto.X509()
+-        cert.get_subject().O = "IT"
+-        cert.get_subject().CN = "ceph-restful"
+-        cert.set_serial_number(int(uuid4()))
+-        cert.gmtime_adj_notBefore(0)
+-        cert.gmtime_adj_notAfter(10*365*24*60*60)
+-        cert.set_issuer(cert.get_subject())
+-        cert.set_pubkey(pkey)
+-        cert.sign(pkey, 'sha512')
+-
+-        return (
+-            crypto.dump_certificate(crypto.FILETYPE_PEM, cert),
+-            crypto.dump_privatekey(crypto.FILETYPE_PEM, pkey)
+-        )
++        # Keep PyO3-backed OpenSSL out of the manager subinterpreter.
++        caller = ProcessCryptoCaller()
++        pkey = caller.create_private_key()
++        cert = caller.create_self_signed_cert({'O': 'IT', 'CN': 'ceph-restful'}, pkey)
++        return cert.encode('ascii'), pkey.encode('ascii')

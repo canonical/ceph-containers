@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Only Noble's Squid 19.2.3 point release. +ds is Debian source repacking metadata.
+set -euo pipefail
+if [[ ${1:?expected installed ceph-common version} =~ ^([0-9]+:)?(19\.2\.3)(\+ds[0-9]*)?-[A-Za-z0-9.+~]+$ ]]; then
+    printf '%s\n' "${BASH_REMATCH[2]}"
+else
+    echo "Not a supported Squid 19.2.3 package version: $1" >&2
+    exit 1
+fi

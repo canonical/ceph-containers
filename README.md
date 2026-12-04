@@ -18,6 +18,21 @@ containerised Ceph deployment tools such as:
 * [Cephadm][ubuntu-discourse-cephadm]
 * [Rook][ubuntu-discourse-ceph-rook]
 
+### Squid maintenance builds
+
+`stable/squid` builds `linux/amd64` on Ubuntu Noble from its standard archive.
+The recipe derives its version from the installed `ceph-common` and requires
+upstream **19.2.3**, allowing newer Ubuntu security and packaging revisions.
+If Noble advances to a different point release, review the branch policy before
+publishing it; the build fails rather than silently changing release lines.
+
+Each edge build stages `ghcr.io/canonical/ceph:19.2.3-amd64-<UTC timestamp>`.
+After digest-pinned smoke and inventory checks, the maintenance publisher moves
+only `squid-edge-amd64` and `squid-edge`. It publishes the SPDX SBOM, installed
+package list and kubectl build metadata on a GitHub prerelease under
+`rock/squid/19.2.3/amd64/<timestamp>`. It does not change `squid`, `latest` or
+`dev-edge`. The legacy manual release workflow remains separate.
+
 ## Supported features
 
 Our rocks support two backends: Cephadm and Rook. The features that each
