@@ -2,6 +2,12 @@ name: Cephadm image feature smoke
 run-name: Cephadm feature smoke — ${{ inputs.image }}
 
 on:
+  workflow_call:
+    inputs:
+      image:
+        description: 'Fully qualified Ceph image; promotion callers must supply a pinned digest'
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       image:
