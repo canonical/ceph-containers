@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Qualify the registry image, never the local image or a mutable tag.
+set -euo pipefail
+image=${1:?expected a registry image by digest}
+package=${2:?expected the selected ceph-common package}
+[[ $image =~ ^ghcr\.io/canonical/ceph@sha256:[0-9a-f]{64}$ ]]
+version=$(bash "$(dirname "$0")/quincy-version" "$package")
+docker pull "$image" >&2
+platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")
+if [[ $platform != linux/amd64 ]]; then
+    echo "Registry image platform $platform does not match linux/amd64" >&2
+    exit 1
+fi
+installed=$(docker run --rm --entrypoint dpkg-query "$image" -W '-f=${db:Status-Status}\t${Version}\t${Architecture}' ceph-common)
+if [[ $installed != "installed"$'\t'"$package"$'\t'"amd64" ]]; then
+    echo "Installed ceph-common ($installed) does not match $package on amd64" >&2
+    exit 1
+fi
+reported=$(docker run --rm --entrypoint ceph "$image" --version)
+if [[ $reported != "ceph version $version "* ]]; then
+    echo "Ceph CLI ($reported) does not match $version" >&2
+    exit 1
+fi
+printf '%s\n' "$reported"

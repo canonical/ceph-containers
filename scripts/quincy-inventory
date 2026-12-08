@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Inventory the registry digest that passed smoke testing, with the CI-pinned Syft on PATH.
+set -euo pipefail
+image=${1:?expected a registry image by digest}
+out=${2:?expected output directory}
+[[ $image =~ ^ghcr\.io/canonical/ceph@sha256:[0-9a-f]{64}$ ]]
+mkdir -p "$out"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+SYFT_CHECK_FOR_APP_UPDATE=false syft scan "registry:$image" -o "spdx-json=$out/sbom.spdx.json"
+jq -e '.spdxVersion and (.packages | length > 0)' "$out/sbom.spdx.json" >/dev/null
+
+# Do not discard Debian epochs or Ubuntu revisions. List only installed packages.
+docker run --rm --entrypoint dpkg-query "$image" -W \
+    '-f=${db:Status-Status}\t${Package}\t${Version}\t${Architecture}\n' \
+    | awk -F '\t' '$1=="installed" {print $2 "\t" $3 "\t" $4}' | LC_ALL=C sort > "$work/debs"
+grep -q '^ceph-common[[:space:]]' "$work/debs"
+grep -q '^libssl3[[:space:]]' "$work/debs"
+{ printf 'package\tversion\tarchitecture\n'; cat "$work/debs"; } > "$out/packages.tsv"
+
+# kubectl is Go-built, not owned by a deb. Record metadata from its installed bytes.
+kubectl=$(docker run --rm --entrypoint sh "$image" -ec 'command -v kubectl')
+[[ $kubectl == /* ]]
+docker run --rm --entrypoint cat "$image" "$kubectl" > "$work/kubectl"
+{
+    printf 'path: %s\nsha256: ' "$kubectl"
+    sha256sum "$work/kubectl" | cut -d' ' -f1
+    (cd "$work" && go version -m kubectl)
+} > "$out/kubectl.txt"
+grep -q 'k8s.io/kubectl' "$out/kubectl.txt"

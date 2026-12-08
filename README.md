@@ -7,6 +7,30 @@ Home to Ubuntu based Ceph [OCI](https://en.wikipedia.org/wiki/Open_Container_Ini
 ## How to download a pre-built image?
 Visit our [Packages](https://github.com/canonical/ceph-containers/pkgs/container/ceph) page which includes instructions to install images, and also documents image versions and hashes.
 
+### Quincy edge builds
+
+`stable/quincy` builds for `linux/amd64` from Ubuntu 22.04 (Jammy). The edge
+publisher accepts Ceph 17.2.x, including Ubuntu packaging and security revisions,
+and verifies the full installed `ceph-common` version against the build's package
+candidate.
+
+A publish run first pushes a permanent revision under
+`ghcr.io/canonical/ceph:<version>-amd64-<UTC timestamp>`. It smoke-tests and
+inventories the registry image by digest, prepares a draft receipt with the
+source commit, workflow run, SPDX SBOM, installed package versions and
+architectures, and kubectl build metadata, then moves only `quincy-edge` to the
+qualified digest. After reading the alias back, it publishes the receipt as a
+non-Latest [prerelease](https://github.com/canonical/ceph-containers/releases)
+under `rock/quincy/<version>/amd64/<timestamp>`. Use the digest in that receipt
+for repeatable pulls.
+
+A failed qualification or inventory check leaves `quincy-edge` unchanged. An
+alias read-back or receipt publication failure can leave the qualified revision
+or updated alias in GHCR and the receipt in draft; inspect the registry and
+workflow run before retrying. Quincy edge does not move `quincy`, `latest`,
+other lines' aliases, or legacy version tags. Existing Cephadm and Rook canaries
+and the separate legacy release workflow are unchanged.
+
 ## Using Ceph ROCKs
 The Ceph ROCK available at the [GH Container Repository](https://github.com/canonical/ceph-containers/pkgs/container/ceph) can be used with popular containerised-ceph deployment tools like:
 1. [Cephadm](https://discourse.ubuntu.com/t/using-cephadm-to-deploy-custom-ubuntu-ceph-images-in-a-containerised-manner/)

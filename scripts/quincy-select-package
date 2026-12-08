@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Read apt info from the recipe's pkg_info part. Rockcraft may prefix apt's lines.
+set -euo pipefail
+log=${1:?expected a pkg_info pull log}
+package=$(awk '/(^|(^|[[:space:]])::[[:space:]]+)Version: [^[:space:]]+[[:space:]]*$/ { print $NF }' "$log" | LC_ALL=C sort -u)
+if [[ -z $package || $package == *$'\n'* ]]; then
+    echo 'Expected one ceph-common candidate version from pkg_info' >&2
+    exit 1
+fi
+bash "$(dirname "$0")/quincy-version" "$package" >/dev/null
+printf '%s\n' "$package"

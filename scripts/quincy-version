@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Admit Quincy point releases without treating the epoch or Ubuntu revision as Ceph's version.
+set -euo pipefail
+package=${1:?expected a ceph-common package version}
+if [[ $package =~ ^([0-9]+:)?(17\.2\.[0-9]+)(\+ds[0-9]*)?-[A-Za-z0-9.+~]+$ ]]; then
+    printf '%s\n' "${BASH_REMATCH[2]}"
+else
+    echo "Not a Quincy package version: $package" >&2
+    exit 1
+fi
