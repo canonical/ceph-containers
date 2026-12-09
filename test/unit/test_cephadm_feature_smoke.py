@@ -198,9 +198,7 @@ class SmokeTests(unittest.TestCase):
 class WorkflowTests(unittest.TestCase):
     def test_build_jobs_keep_standard_runners_and_local_rockcraft(self):
         for name, runner in (("build_and_test", "ubuntu-latest"),
-                             ("publish_edge", "ubuntu-22.04"),
-                             ("publish_release", "ubuntu-22.04"),
-                             ("publish_hotfix", "ubuntu-22.04")):
+                             ("publish_edge", "ubuntu-22.04")):
             with self.subTest(workflow=name):
                 text = (ROOT / f".github/workflows/{name}.yaml").read_text()
                 if name == "build_and_test":

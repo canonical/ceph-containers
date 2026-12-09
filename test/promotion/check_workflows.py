@@ -1,0 +1,100 @@
+"""Check release policy at the Actions boundary, not YAML formatting."""
+from pathlib import Path
+import unittest
+
+import yaml
+
+
+WORKFLOWS = Path(__file__).resolve().parents[2] / ".github/workflows"
+REGISTRY_TESTS = "./.github/workflows/tentacle_promotion_registry_tests.yaml"
+
+
+def load(name):
+    return yaml.load((WORKFLOWS / name).read_text(), Loader=yaml.BaseLoader)
+
+
+def step(job, name):
+    return next(item for item in job["steps"] if item.get("name") == name)
+
+
+class ReleaseWorkflowTests(unittest.TestCase):
+    def test_legacy_publishers_are_gone(self):
+        for name in ("publish_release.yaml", "publish_hotfix.yaml"):
+            with self.subTest(name=name):
+                self.assertFalse((WORKFLOWS / name).exists())
+
+    def test_edge_preflight_and_admission(self):
+        edge = load("publish_edge.yaml")
+        self.assertEqual(edge["on"]["push"], {"branches": ["main"]})
+        self.assertEqual(set(edge["on"]), {"push", "workflow_dispatch"})
+        jobs = edge["jobs"]
+        preflight = jobs["promotion-registry-tests"]
+        self.assertEqual(preflight["uses"], REGISTRY_TESTS)
+        self.assertEqual(preflight["permissions"], {"contents": "read"})
+        self.assertIn("github.repository == 'canonical/ceph-containers'",
+                      preflight["if"])
+        self.assertIn("github.ref == 'refs/heads/main'", preflight["if"])
+        self.assertEqual(jobs["release_to_registry"]["needs"],
+                         "promotion-registry-tests")
+        self.assertEqual(jobs["admit"]["needs"], "release_to_registry")
+        self.assertEqual(jobs["publish_receipt"]["needs"], "admit")
+        for name in ("release_to_registry", "admit", "publish_receipt"):
+            self.assertNotIn("always()", jobs[name].get("if", ""))
+        stage = jobs["release_to_registry"]
+        self.assertEqual(stage["outputs"]["digest"],
+                         "${{ steps.revision.outputs.digest }}")
+        self.assertNotIn("--all-tags", str(stage["steps"]))
+        admit = step(jobs["admit"],
+                     "Prepare inventory release before moving edge")
+        self.assertEqual(admit["env"]["DIGEST"],
+                         "${{ needs.release_to_registry.outputs.digest }}")
+        final = jobs["publish_receipt"]
+        self.assertIn("needs.admit.outputs.release != ''", final["if"])
+        self.assertEqual(final["steps"][0]["env"]["TAG"],
+                         "${{ needs.admit.outputs.release }}")
+        self.assertIn("--latest=false", final["steps"][0]["run"])
+        self.assertEqual(edge["concurrency"]["cancel-in-progress"], "false")
+
+    def test_beta_uses_the_pinned_digest_and_only_the_writer_can_write(self):
+        beta = load("promote_tentacle_beta.yaml")
+        self.assertEqual(set(beta["on"]), {"schedule", "workflow_dispatch"})
+        jobs = beta["jobs"]
+        preflight = jobs["promotion-registry-tests"]
+        self.assertEqual(preflight["uses"], REGISTRY_TESTS)
+        self.assertEqual(jobs["resolve"]["needs"], "promotion-registry-tests")
+        self.assertEqual(jobs["qualify"]["needs"], "resolve")
+        self.assertEqual(jobs["qualify"]["with"]["image"],
+                         "${{ needs.resolve.outputs.image }}")
+        self.assertEqual(jobs["qualify"]["uses"],
+                         "./.github/workflows/cephadm_feature_smoke.yaml")
+        writer = jobs["publish"]
+        self.assertEqual(set(writer["needs"]), {"resolve", "qualify"})
+        self.assertIn("needs.qualify.result == 'success'", writer["if"])
+        self.assertIn("github.ref == 'refs/heads/main'", writer["if"])
+        self.assertIn("github.repository == 'canonical/ceph-containers'",
+                      writer["if"])
+        self.assertEqual(writer["concurrency"]["cancel-in-progress"], "false")
+        writer_step = "Publish and verify only the two Tentacle beta aliases"
+        publish_step = step(writer, writer_step)
+        env = publish_step["env"]
+        self.assertEqual(env["DIGEST"], "${{ needs.resolve.outputs.digest }}")
+        self.assertEqual(env["SMOKE_RESULT"], "${{ needs.qualify.result }}")
+        self.assertEqual({name for name, job in jobs.items()
+                          if job["permissions"].get("packages") == "write"},
+                         {"publish"})
+        for name in ("resolve", "qualify", "publish"):
+            self.assertNotIn("always()", jobs[name].get("if", ""))
+
+    def test_canary_runs_the_read_only_registry_suite(self):
+        canary = load("build_and_test.yaml")
+        check = canary["jobs"]["promotion-registry-tests"]
+        self.assertIn("pull_request", canary["on"])
+        self.assertEqual(check["uses"], REGISTRY_TESTS)
+        self.assertEqual(check["permissions"], {"contents": "read"})
+        self.assertNotIn("if", check)
+        suite = load(Path(REGISTRY_TESTS).name)
+        self.assertEqual(suite["permissions"], {"contents": "read"})
+
+
+if __name__ == "__main__":
+    unittest.main()

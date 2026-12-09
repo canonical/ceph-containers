@@ -2,6 +2,10 @@
 Library     OperatingSystem
 Library     Process
 Library     String
+Library     Collections
+
+*** Variables ***
+@{UNRELATED_RELEASE_TAGS}    latest    squid-edge    squid-beta    tentacle-candidate    tentacle-stable
 
 *** Keywords ***
 Start Disposable Registry
@@ -38,16 +42,20 @@ Stage Two Revisions
     Should Not Be Equal    ${a}    ${b}
     Set Test Variable    ${A}    ${a}
     Set Test Variable    ${B}    ${b}
-    FOR    ${tag}    IN    latest    squid-edge    squid-beta    tentacle-candidate    tentacle-stable
+    FOR    ${tag}    IN    @{UNRELATED_RELEASE_TAGS}
         Publish Tested Digest    ${B}    ${tag}
     END
-    Configure Beta Fixture    ${REPO}
 
 Resolve Tag
     [Arguments]    ${tag}
     ${digest}=    Run Checked    crane    digest    ${REPO}:${tag}
     Should Match Regexp    ${digest}    ^sha256:[a-f0-9]{64}$
     RETURN    ${digest}
+
+Tag Should Resolve To
+    [Arguments]    ${tag}    ${expected}
+    ${observed}=    Resolve Tag    ${tag}
+    Should Be Equal    ${observed}    ${expected}    msg=Unexpected digest for ${tag}
 
 Run Checked
     [Arguments]    @{command}

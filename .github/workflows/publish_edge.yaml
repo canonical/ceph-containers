@@ -1,24 +1,28 @@
 name: Release Ceph Rocks Edge
-# Runs whenever a new commit is pushed to below mentioned branches.
 on:
   push:
-    branches: 
-      - 'stable/*'
-      - 'main'
-  # Allows you to run this workflow manually from the Actions tab
+    branches: [main]
   workflow_dispatch:
 
 env:
   TARGET_ARCH: amd64
+
+permissions: {}
 
 concurrency:
   group: ceph-edge-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  promotion-registry-tests:
+    if: github.repository == 'canonical/ceph-containers' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/tentacle_promotion_registry_tests.yaml
+
   release_to_registry:
     name: Release Ceph Rocks Edge to GHCR
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')
+    needs: promotion-registry-tests
     runs-on: ubuntu-22.04
     outputs:
       revision: ${{ steps.revision.outputs.tag }}
@@ -73,22 +77,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract legacy stable branch edge tags
-        if: github.ref != 'refs/heads/main'
-        id: meta
-        uses: docker/metadata-action@98669ae865ea3cffbcbaa878cf57c20bbf1c6c38
-        with:
-          images: ghcr.io/canonical/ceph
-          tags: |
-            type=raw,value=quincy-edge,enable=${{ startsWith(steps.versioning.outputs.ceph_version, '17') }}
-            type=raw,value=reef-edge,enable=${{ startsWith(steps.versioning.outputs.ceph_version, '18') }}
-            type=raw,value=squid-edge,enable=${{ startsWith(steps.versioning.outputs.ceph_version, '19') }}
-
       - name: Add cephadm image label
         run: scripts/add-oci-label ${{ steps.rockcraft.outputs.rock }} ceph True
 
       - name: Stage the unique Tentacle revision and smoke-test its registry digest
-        if: github.ref == 'refs/heads/main'
         id: revision
         shell: bash
         env:
@@ -118,34 +110,17 @@ jobs:
           echo "Tested \`$REPO:$revision\` at \`$image\` ($version)." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Inventory the tested image
-        if: github.ref == 'refs/heads/main'
         env:
           DIGEST: ${{ steps.revision.outputs.digest }}
         run: bash scripts/tentacle-inventory "ghcr.io/canonical/ceph@$DIGEST" "$RUNNER_TEMP/inventory"
 
       - name: Hand inventory to the publisher
-        if: github.ref == 'refs/heads/main'
         id: assets
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: inventory-${{ steps.revision.outputs.tag }}
           path: ${{ runner.temp }}/inventory
           if-no-files-found: error
-
-      - name: Publish legacy stable branch tags
-        if: github.ref != 'refs/heads/main'
-        run: |
-            # iterate through the tags
-            for tag in $TAGS; do
-              echo "$tag"
-              docker image ls -a
-              rockcraft.skopeo --insecure-policy copy oci-archive:${{ steps.rockcraft.outputs.rock }} docker-daemon:$tag
-            done
-            docker image ls -a
-            sleep 10
-            docker push ghcr.io/canonical/ceph --all-tags
-        env:
-          TAGS: ${{ steps.meta.outputs.tags }}
 
       - name: Collect Rockcraft logs
         if: always()
@@ -171,7 +146,6 @@ jobs:
 
   admit:
     needs: release_to_registry
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -180,6 +154,7 @@ jobs:
       release: ${{ steps.publish.outputs.release }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: ./.github/actions/setup-crane
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           artifact-ids: ${{ needs.release_to_registry.outputs.inventory }}
@@ -198,8 +173,7 @@ jobs:
           DIGEST: ${{ needs.release_to_registry.outputs.digest }}
           REVISION: ${{ needs.release_to_registry.outputs.revision }}
           VERSION: ${{ needs.release_to_registry.outputs.version }}
-          SKOPEO: skopeo
-        run: bash scripts/admit-tentacle-edge "$RUNNER_TEMP/inventory"
+        run: bash scripts/admit-tentacle-edge "$RUNNER_TEMP/inventory" ghcr.io/canonical/ceph
 
   publish_receipt:
     needs: admit

@@ -2,7 +2,7 @@
 # Called by the serialized main publisher, after qualification and inventory.
 set -euo pipefail
 assets=${1:?expected inventory directory}
-repo=ghcr.io/canonical/ceph
+repo=${2:?expected registry repository}
 stamp=${REVISION#"$VERSION"-"$TARGET_ARCH"-}
 [[ $TARGET_ARCH =~ ^[a-z0-9]+$ ]]
 [[ $VERSION =~ ^20\.[0-9]+\.[0-9]+$ && $stamp =~ ^[0-9]{8}T[0-9]{9}Z$ && $REVISION == "$VERSION-$TARGET_ARCH-$stamp" ]]
@@ -13,7 +13,7 @@ if [[ $head != "$GITHUB_SHA" ]]; then
     echo 'Skipped edge update: main has advanced.' >> "$GITHUB_STEP_SUMMARY"
     exit 0
 fi
-observed=$("${SKOPEO:-skopeo}" inspect --raw "docker://$repo:$REVISION" | sha256sum)
+observed=$(crane manifest "$repo:$REVISION" | sha256sum)
 [[ ${observed%% *} == "${DIGEST#sha256:}" ]]
 files=("$assets/sbom.spdx.json" "$assets/packages.tsv" "$assets/kubectl.txt")
 for file in "${files[@]}"; do test -s "$file"; done
@@ -29,6 +29,6 @@ else
         --title "Tentacle $VERSION — $stamp ($TARGET_ARCH)" --notes-file "$notes"
 fi
 gh release upload "$tag" "${files[@]}" --clobber
-bash scripts/tag-tentacle-edge "$repo" "$DIGEST" "$TARGET_ARCH"
+bash "$(dirname -- "${BASH_SOURCE[0]}")/tag-tentacle-edge" "$repo" "$DIGEST" "$TARGET_ARCH"
 printf 'release=%s\n' "$tag" >> "$GITHUB_OUTPUT"
 printf 'Published edge aliases at `%s`; release `%s`.\n' "$DIGEST" "$tag" >> "$GITHUB_STEP_SUMMARY"

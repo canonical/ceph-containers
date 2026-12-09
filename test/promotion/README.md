@@ -1,27 +1,43 @@
-# Tentacle beta promotion tests
+# Tentacle release workflow validation
 
-`tentacle.robot` drives the same helpers used by the publication workflow
-against a disposable loopback OCI registry with tiny images. The suite supplies
-GitHub release/run responses as fixtures rather than using real GitHub Actions.
-It checks successful publication of the exact tested manifest and only the two
-beta aliases, failed smoke/no writes, no-change, stale writers, partial-write
-retry, post-write verification, and rejection of invalid provenance, platform
-or registry state. It uses no Ceph, Docker daemon, LXD or registry login.
+- `edge.robot` runs the edge admission and tag writer scripts against a real
+  loopback registry. It checks the exact edge aliases and receipt, stale source
+  commits, mismatched revisions, missing or failed inventory, and retry after
+  a split tag update. GitHub release operations are simulated.
+- `tentacle.robot` runs the beta resolver and writer against a real loopback
+  registry. It checks the exact tested digest and beta aliases, failed smoke,
+  no-change, stale runs, partial-write retry, and invalid provenance, platform
+  or registry state. GitHub records and smoke results are simulated.
+- `../robot/tentacle_revision.robot` checks version parsing and that the edge
+  allocator refuses existing tags and uncertain registry responses.
+- `check_workflows.py` checks workflow triggers, dependencies, permissions and
+  digest handoff using parsed YAML. This complements the script tests; it does
+  not execute GitHub Actions or verify effective permissions in GHCR.
 
-With Go, tar and `uv` installed, from the repository root:
+The [reusable registry test workflow](../../.github/workflows/tentacle_promotion_registry_tests.yaml)
+runs on every canary CI run, before the Tentacle edge build, and before edge
+resolution in each scheduled or manual beta run (including no-change runs).
+It has read-only repository access and uploads its Robot reports. Failed
+checks stop the edge and beta publishers before they can write anything.
+
+To run locally with Go, tar and `uv` installed, from the repository root:
 
 ```sh
 bin=$(mktemp -d)
 GOBIN="$bin" go install github.com/google/go-containerregistry/cmd/crane@v0.21.5
+uv run --no-project --with pyyaml==6.0.3 python test/promotion/check_workflows.py
 PATH="$bin:$PATH" uvx --from robotframework==7.5.1 robot \
-    --outputdir /tmp/tentacle-beta-robot test/promotion/tentacle.robot
+    --outputdir /tmp/tentacle-release-robot \
+    test/promotion/edge.robot test/promotion/tentacle.robot \
+    test/robot/tentacle_revision.robot
 ```
 
-With `actionlint` installed, check the publisher and both related workflows:
+With `actionlint` installed, check the promotion workflow and its reusable jobs:
 
 ```sh
-actionlint .github/workflows/promote_tentacle_beta.yaml \
-    .github/workflows/cephadm_feature_smoke.yaml .github/workflows/publish_edge.yaml
+actionlint .github/workflows/publish_edge.yaml .github/workflows/promote_tentacle_beta.yaml \
+    .github/workflows/tentacle_promotion_registry_tests.yaml \
+    .github/workflows/cephadm_feature_smoke.yaml
 ```
 
 These checks do not exercise GitHub scheduling and effective token permissions,

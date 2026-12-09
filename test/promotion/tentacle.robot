@@ -1,28 +1,25 @@
 *** Settings ***
-Documentation       Test the production beta helpers against an isolated real registry, not a Ceph cluster.
+Documentation       Test the production promotion helpers against a disposable local OCI registry.
+...                 A and B are digests of two fixture images. Smoke outcomes and GitHub
+...                 records are simulated; assertions read the actual registry tags.
 Resource            registry.resource
 Library             BetaFixture.py
 Suite Setup         Start Disposable Registry
 Suite Teardown      Stop Disposable Registry
-Test Setup          Stage Two Revisions
+Test Setup          Prepare Beta Promotion
 
 *** Test Cases ***
-Beta Finishes On The Tested Digest After Edge Advances
+Beta Promotes The Tested Digest Even If Edge Advances
     Given Revision Is Admitted To Edge    ${REV_A}    ${A}
     When A Tick Is Resolved
     And Revision Is Admitted To Edge    ${REV_B}    ${B}
     And Publication Is Attempted    success
     Then The Tick Should Test    ${REV_A}    ${A}
     And Both Beta Aliases Should Resolve To    ${A}
-    And Tag Should Resolve To    tentacle-edge    ${B}
-    And Tag Should Resolve To    tentacle-edge-amd64    ${B}
-    And Tag Should Resolve To    ${REV_A}    ${A}
-    And Tag Should Resolve To    ${REV_B}    ${B}
-    And Tag Should Resolve To    latest    ${B}
-    And Tag Should Resolve To    squid-edge    ${B}
-    And Tag Should Resolve To    squid-beta    ${B}
-    And Tag Should Resolve To    tentacle-candidate    ${B}
-    And Tag Should Resolve To    tentacle-stable    ${B}
+    And Both Edge Aliases Should Resolve To    ${B}
+    And Both Revision Tags Should Retain Their Digests
+    And Other Release Tags Should Still Resolve To    ${B}
+    And Only Beta Aliases Were Written
 
 Failed Smoke Does Not Publish
     Given Revision Is Admitted To Edge    ${REV_A}    ${A}
@@ -56,7 +53,7 @@ An Older Edge Admission Cannot Rewind Beta
     And Both Edge Aliases Point To    ${A}
     Then Resolution Should Fail    beta is not older than the sampled edge admission
 
-A Partial Publication Can Only Resume With The Original Subject
+Retrying The Original Run Repairs A Partial Publication
     Given Revision Is Admitted To Edge    ${REV_A}    ${A}
     And Both Beta Aliases Point To    ${A}
     And Revision Is Admitted To Edge    ${REV_B}    ${B}
@@ -77,12 +74,12 @@ A Mismatch After Publication Fails Verification
     Then Publication Should Fail    post-write verification    success
     And Tag Should Resolve To    tentacle-beta    ${B}
 
-Unreceipted Edge Fails Closed
+Edge Without A Published Receipt Is Rejected
     Given Both Edge Aliases Point To    ${A}
     Then Resolution Should Fail    no published edge receipt
     And Beta Aliases Should Not Exist
 
-A Split Edge Pair Fails Closed
+Edge Aliases With Different Digests Are Rejected
     Given Revision Is Admitted To Edge    ${REV_A}    ${A}
     And Publish Tested Digest    ${B}    tentacle-edge
     Then Resolution Should Fail    edge aliases disagree
@@ -112,6 +109,10 @@ A Registry Error Is Not A Missing Beta Alias
     Then Resolution Should Fail    registry denied the request
 
 *** Keywords ***
+Prepare Beta Promotion
+    Stage Two Revisions
+    Configure Beta Fixture    ${REPO}
+
 Revision Is Admitted To Edge
     [Arguments]    ${revision}    ${digest}
     Both Edge Aliases Point To    ${digest}
@@ -138,14 +139,24 @@ Both Beta Aliases Should Resolve To
     Tag Should Resolve To    tentacle-beta-amd64    ${digest}
     Tag Should Resolve To    tentacle-beta    ${digest}
 
+Both Edge Aliases Should Resolve To
+    [Arguments]    ${digest}
+    Tag Should Resolve To    tentacle-edge-amd64    ${digest}
+    Tag Should Resolve To    tentacle-edge    ${digest}
+
+Both Revision Tags Should Retain Their Digests
+    Tag Should Resolve To    ${REV_A}    ${A}
+    Tag Should Resolve To    ${REV_B}    ${B}
+
+Other Release Tags Should Still Resolve To
+    [Arguments]    ${digest}
+    FOR    ${tag}    IN    @{UNRELATED_RELEASE_TAGS}
+        Tag Should Resolve To    ${tag}    ${digest}
+    END
+
 Beta Aliases Should Not Exist
     ${tags}=    Run Checked    crane    ls    ${REPO}
     Should Not Contain    ${tags}    tentacle-beta
-
-Tag Should Resolve To
-    [Arguments]    ${tag}    ${expected}
-    ${observed}=    Resolve Tag    ${tag}
-    Should Be Equal    ${observed}    ${expected}
 
 Resolution Should Fail
     [Arguments]    ${reason}

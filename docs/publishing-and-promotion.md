@@ -1,11 +1,21 @@
 # Tentacle publishing and promotion
 
-## Pilot: `linux/amd64` edge → beta
+## Publishing on `main`
 
-The edge publisher builds once, checks a timestamped revision by GHCR manifest
-digest, moves the edge aliases and publishes a GitHub inventory prerelease. A
-revision tag alone is not evidence of edge admission. The beta workflow uses
-that publisher's receipt; it never builds or changes edge.
+Only the Tentacle edge publisher and beta promoter publish images from `main`.
+The legacy version-tag release and PR-labeled hotfix publishers are retired
+here. Existing stable refs still have their own workflows; backport or retire
+them on those refs separately. This change does not enable registry cleanup.
+
+The edge publisher runs the release validation suite before building. It
+builds once, checks a timestamped revision by GHCR manifest digest, moves the
+edge aliases and publishes a GitHub inventory prerelease. A revision tag alone
+is not evidence of edge admission. If edge tags split during a write, rerun the
+failed admission job while the same commit is still the tip of `main`. If only
+receipt publication failed, rerun that job rather than rebuilding. Beta uses
+that publisher's public receipt; it never builds or changes edge.
+
+## Pilot: `linux/amd64` edge → beta
 
 | Trigger | Qualification | Published aliases |
 | --- | --- | --- |
@@ -18,6 +28,12 @@ upgrade or soak gate and no manual approval at beta. No Squid, candidate,
 stable, bare release, `latest`, `dev-edge` or edge alias moves in this workflow.
 
 ### What a run verifies and records
+
+Every scheduled or manual promotion starts with the [local registry regression
+suite](../test/promotion/README.md) on a GitHub-hosted runner. A failed suite
+blocks edge resolution, smoke and publishing. This checks the promotion code
+without production credentials or a Ceph cluster; it does not replace the live
+Cephadm gate.
 
 1. Read both beta aliases, then sample both Tentacle edge aliases. The edge
    aliases must agree on a single manifest. Verify the public inventory
