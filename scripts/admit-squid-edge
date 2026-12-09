@@ -2,10 +2,10 @@
 # Called by the serialized stable/squid publisher, after qualification and inventory.
 set -euo pipefail
 assets=${1:?expected inventory directory}
-repo=ghcr.io/canonical/ceph
+repo=${2:?expected registry repository}
 stamp=${REVISION#"$VERSION"-"$TARGET_ARCH"-}
 [[ $TARGET_ARCH =~ ^[a-z0-9]+$ ]]
-[[ $VERSION == 19.2.3 && $stamp =~ ^[0-9]{8}T[0-9]{9}Z$ && $REVISION == "$VERSION-$TARGET_ARCH-$stamp" ]]
+[[ $VERSION =~ ^19\.2\.3$ && $stamp =~ ^[0-9]{8}T[0-9]{9}Z$ && $REVISION == "$VERSION-$TARGET_ARCH-$stamp" ]]
 [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
 tag=rock/squid/$VERSION/$TARGET_ARCH/$stamp
 head=$(git ls-remote --exit-code origin refs/heads/stable/squid | cut -f1)
@@ -13,7 +13,7 @@ if [[ $head != "$GITHUB_SHA" ]]; then
     echo 'Skipped edge update: stable/squid has advanced.' >> "$GITHUB_STEP_SUMMARY"
     exit 0
 fi
-observed=$("${SKOPEO:-skopeo}" inspect --raw "docker://$repo:$REVISION" | sha256sum)
+observed=$(crane manifest "$repo:$REVISION" | sha256sum)
 [[ ${observed%% *} == "${DIGEST#sha256:}" ]]
 files=("$assets/sbom.spdx.json" "$assets/packages.tsv" "$assets/kubectl.txt")
 for file in "${files[@]}"; do test -s "$file"; done
@@ -29,6 +29,6 @@ else
         --title "Squid $VERSION — $stamp ($TARGET_ARCH)" --notes-file "$notes"
 fi
 gh release upload "$tag" "${files[@]}" --clobber
-bash scripts/tag-squid-edge "$repo" "$DIGEST" "$TARGET_ARCH"
+bash "$(dirname -- "${BASH_SOURCE[0]}")/tag-squid-edge" "$repo" "$DIGEST" "$TARGET_ARCH"
 printf 'release=%s\n' "$tag" >> "$GITHUB_OUTPUT"
 printf 'Published edge aliases at `%s`; release `%s`.\n' "$DIGEST" "$tag" >> "$GITHUB_STEP_SUMMARY"

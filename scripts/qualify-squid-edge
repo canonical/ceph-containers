@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Test the immutable revision already staged by the edge publisher.
+set -euo pipefail
+repo=${1:?expected registry repository}
+revision=${2:?expected Squid revision}
+version=${3:?expected Squid version}
+stamp=${revision#"$version"-amd64-}
+[[ $version =~ ^19\.2\.3$ && $stamp =~ ^[0-9]{8}T[0-9]{9}Z$ && $revision == "$version-amd64-$stamp" ]] || {
+    echo 'Expected an immutable Squid amd64 revision' >&2
+    exit 1
+}
+
+observed=$(crane manifest "$repo:$revision" | sha256sum)
+digest=sha256:${observed%% *}
+image=$repo@$digest
+docker pull "$image"
+label=$(docker image inspect --format '{{index .Config.Labels "ceph"}}' "$image")
+[[ $label == True ]] || {
+    echo "Expected ceph=True on $image" >&2
+    exit 1
+}
+installed=$(docker run --rm --entrypoint dpkg-query "$image" -W '-f=${Version}' ceph-common)
+installed_version=$(bash "$(dirname -- "${BASH_SOURCE[0]}")/squid-version" "$installed")
+[[ $installed_version == "$version" ]] || {
+    echo "Unexpected installed ceph-common version on $image" >&2
+    exit 1
+}
+cli_version=$(docker run --rm --entrypoint ceph "$image" --version)
+[[ $cli_version == "ceph version $version "* ]] || {
+    echo "Unexpected Ceph CLI version on $image" >&2
+    exit 1
+}
+printf 'Tested `%s:%s` at `%s` (%s).\n' "$repo" "$revision" "$image" "$cli_version" >> "$GITHUB_STEP_SUMMARY"
+printf 'tag=%s\ndigest=%s\n' "$revision" "$digest" >> "$GITHUB_OUTPUT"

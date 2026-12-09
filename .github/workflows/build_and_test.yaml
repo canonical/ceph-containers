@@ -16,6 +16,11 @@ defaults:
     shell: bash --noprofile --norc -eo pipefail -x {0}
 
 jobs:
+  edge-registry-tests:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/squid_edge_registry_tests.yaml
+
   build-rock:
     runs-on: ubuntu-latest
     steps:
@@ -128,7 +133,7 @@ jobs:
           ./test/scripts/cephadm_helper.sh runOnHost cephadm0 wait_osds_ready 3 localhost:5000/canonical/ceph:latest
 
   RookTest:
-    needs: build-rock
+    needs: [build-rock, flake8-lint]
     # Minikube action only works on Jammy. 
     runs-on: ubuntu-22.04
 
