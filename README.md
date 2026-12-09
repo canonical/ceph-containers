@@ -28,8 +28,8 @@ A failed qualification or inventory check leaves `quincy-edge` unchanged. An
 alias read-back or receipt publication failure can leave the qualified revision
 or updated alias in GHCR and the receipt in draft; inspect the registry and
 workflow run before retrying. Quincy edge does not move `quincy`, `latest`,
-other lines' aliases, or legacy version tags. Existing Cephadm and Rook canaries
-and the separate legacy release workflow are unchanged.
+other lines' aliases, or legacy version tags. The Cephadm and Rook canaries run
+separately from publication, as does the legacy release workflow.
 
 ## Using Ceph ROCKs
 The Ceph ROCK available at the [GH Container Repository](https://github.com/canonical/ceph-containers/pkgs/container/ceph) can be used with popular containerised-ceph deployment tools like:
