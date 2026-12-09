@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# The serialized stable/quincy publisher is the sole writer of this revision namespace.
+set -euo pipefail
+version=${1:?expected Quincy version}
+[[ $version =~ ^17\.2\.[0-9]+$ ]]
+stamp=$(date -u +%Y%m%dT%H%M%S%3NZ)
+[[ $stamp =~ ^[0-9]{8}T[0-9]{9}Z$ ]]
+tag=$version-amd64-$stamp
+token=$(curl -fsS --max-time 30 'https://ghcr.io/token?scope=repository:canonical/ceph:pull' | jq -er '.token | strings | select(length > 0)')
+body=$(mktemp)
+trap 'rm -f "$body"' EXIT
+code=$(curl -sS --max-time 30 -o "$body" -w '%{http_code}' -H "Authorization: Bearer $token" \
+    -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+    "https://ghcr.io/v2/canonical/ceph/manifests/$tag")
+if [[ $code != 404 ]] || ! jq -e 'any(.errors[]?; .code == "MANIFEST_UNKNOWN")' "$body" >/dev/null; then
+    echo "Refusing to create $tag: registry did not confirm an unused tag (HTTP $code)" >&2
+    exit 1
+fi
+printf '%s\n' "$tag"

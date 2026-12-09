@@ -136,24 +136,33 @@ function get_num_objs() {
     sudo cephadm shell -- ceph status -f json | jq -r ".${what}map | .num_${what}s"
 }
 
-function wait_num_objs() {
-  local what=${1:?missing}
-  local expect=${2:?missing}
+function test_restful_cert() {
+  local image=${1:?missing image}
+  sudo cephadm --image "$image" shell -- ceph mgr module enable restful
+  sudo cephadm --image "$image" shell -- ceph restful create-self-signed-cert
+}
 
+function wait_osds_ready() {
+  local expect=${1:?missing count} image=${2:?missing image} counts=unavailable i
+  local -a cli=(cephadm --image "$image" shell -- ceph)
   for i in {1..15}; do
-    num_objs=$( get_num_objs $what )
-    if [ "$num_objs" == "$expect" ]; then
-      break
+    # All three counts must come from the same Quincy OSD map.
+    if counts=$(sudo "${cli[@]}" status -f json | jq -c '.osdmap | [.num_osds, .num_up_osds, .num_in_osds]'); then
+      echo "OSDs [total, up, in]: $counts"
+      [[ $counts == "[$expect,$expect,$expect]" ]] && return 0
     else
-      echo "$what $expect, got $num_objs..."
-      sleep 30s
+      counts=unavailable
+      echo 'Could not read the OSD map; retrying' >&2
     fi
+    sleep 30s
   done
 
-  if [ "$num_objs" != "$expect" ]; then
-    echo "Timedout waiting for $what to reach $expect count"
-    exit 1
-  fi
+  echo "Timed out waiting for $expect OSDs up and in (last: $counts)" >&2
+  sudo timeout 45s "${cli[@]}" health detail || true
+  sudo timeout 45s "${cli[@]}" orch ls --service_name osd.all-available-devices --format yaml || true
+  sudo timeout 45s "${cli[@]}" orch device ls --wide || true
+  sudo timeout 45s "${cli[@]}" log last 100 info cephadm || true
+  return 1
 }
 
 function test_num_objs() {

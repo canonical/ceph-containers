@@ -1,82 +1,167 @@
-name: Release Ceph ROCKs Edge
-# Runs whenever a new commit is pushed to below mentioned branches.
+name: Release Quincy Ceph ROCKs Edge
 on:
   push:
-    branches: 
-      - 'stable/*'
-      - 'main'
-  # Allows you to run this workflow manually from the Actions tab
+    branches: ['stable/quincy']
   workflow_dispatch:
 
+permissions: {}
+
+concurrency:
+  group: ceph-edge-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REPO: ghcr.io/canonical/ceph
+
 jobs:
+  quincy-invariants:
+    if: github.repository == 'canonical/ceph-containers' && github.ref == 'refs/heads/stable/quincy'
+    uses: ./.github/workflows/quincy-invariants.yaml
+    permissions:
+      contents: read
+
   release_to_registry:
-    name: Release Ceph ROCKs Edge to GHCR
+    name: Stage and qualify a permanent Quincy revision
+    needs: quincy-invariants
+    if: github.repository == 'canonical/ceph-containers' && github.ref == 'refs/heads/stable/quincy'
     runs-on: ubuntu-22.04
     permissions:
+      contents: read
       packages: write
     outputs:
-      rock: ${{ steps.rockcraft.outputs.rock }}
+      revision: ${{ steps.revision.outputs.tag }}
+      digest: ${{ steps.revision.outputs.digest }}
+      version: ${{ steps.revision.outputs.version }}
+      package: ${{ steps.revision.outputs.package }}
+      inventory: ${{ steps.assets.outputs.artifact-id }}
     steps:
       - name: Check out the repo
-        uses: actions/checkout@v3
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
 
-      - name: Install deps and clean legacy rules.
+      - name: Setup LXD
+        uses: canonical/setup-lxd@v0.1.1
+        with:
+          channel: 5.21/stable
+
+      - name: Install Rockcraft and clean legacy rules
         run: |
-          sudo snap install lxd
-          sudo snap install rockcraft --classic --edge
-          sudo lxd init --auto
+          sudo snap install rockcraft --classic --channel latest/edge
           for ipt in iptables iptables-legacy ip6tables ip6tables-legacy; do
-            sudo $ipt --flush || true
-            sudo $ipt --flush -t nat || true
-            sudo $ipt --delete-chain || true
-            sudo $ipt --delete-chain -t nat || true
-            sudo $ipt -P FORWARD ACCEPT || true
-            sudo $ipt -P INPUT ACCEPT || true
-            sudo $ipt -P OUTPUT ACCEPT || true
+            sudo "$ipt" --flush || true
+            sudo "$ipt" --flush -t nat || true
+            sudo "$ipt" --delete-chain || true
+            sudo "$ipt" --delete-chain -t nat || true
+            sudo "$ipt" -P FORWARD ACCEPT || true
+            sudo "$ipt" -P INPUT ACCEPT || true
+            sudo "$ipt" -P OUTPUT ACCEPT || true
           done
           sudo systemctl reload snap.lxd.daemon
           sleep 5
 
-      - name: Patch version information into ROCK recipe
-        id: versioning
-        run: |
-          PKG_VER_STR=$(sudo rockcraft pull pkg_info -v &>  >(grep "Version"))
-          PKG_VER=$(cut -d' ' -f3 <<< $PKG_VER_STR)
-          CEPH_VER=$(cut -d'-' -f1 <<< $PKG_VER)
-          sed -i "/version/c\version: $CEPH_VER" rockcraft.yaml
-          echo "::set-output name=ceph_version::$CEPH_VER"
+      - name: Pack the versioned ROCK
+        uses: canonical/craft-actions/rockcraft/pack@35230e48cad86668e8be82c6cddab073c150b6d7
+        id: rockcraft
+        with:
+          channel: latest/edge
+          lxd-channel: 5.21/stable
+          verbosity: debug
 
-      - name: login to GitHub Container Registry
-        uses: docker/login-action@v1
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef # v3.6.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract metadata (tags, labels) for Docker
-        id: meta
-        uses: docker/metadata-action@98669ae865ea3cffbcbaa878cf57c20bbf1c6c38
-        with:
-          images: ghcr.io/canonical/ceph
-          tags: |
-            type=raw,value=quincy-edge,enable=${{ startsWith(steps.versioning.outputs.ceph_version, '17') }}
-            type=raw,value=reef-edge,enable=${{ startsWith(steps.versioning.outputs.ceph_version, '18') }}
-            type=raw,value=dev-edge,enable=${{ github.ref == format('refs/heads/{0}', 'main') }}
-
-      - name: Prepare Rock
-        uses: canonical/craft-actions/rockcraft-pack@main
-        id: rockcraft
-
-      - name: Load to Docker daemon
-        run: |
-            # iterate through the tags
-            for tag in $TAGS; do
-              echo "$tag"
-              docker image ls -a
-              rockcraft.skopeo --insecure-policy copy oci-archive:${{ steps.rockcraft.outputs.rock }} docker-daemon:$tag
-            done
-            docker image ls -a
-            sleep 10
-            docker push ghcr.io/canonical/ceph --all-tags
+      - name: Stage the unique Quincy revision and smoke-test its registry digest
+        id: revision
+        shell: bash
         env:
-          TAGS: ${{ steps.meta.outputs.tags }}
+          ROCK: ${{ steps.rockcraft.outputs.rocks }}
+        run: |
+          set -euo pipefail
+          version=$(bash scripts/quincy-rock-version "$ROCK")
+          revision=$(bash scripts/quincy-revision "$version")
+          rockcraft.skopeo --insecure-policy copy "oci-archive:$ROCK" "docker-daemon:$REPO:$revision"
+          package=$(bash scripts/quincy-installed-package "$REPO:$revision")
+          [[ $(bash scripts/quincy-version "$package") == "$version" ]]
+          docker push "$REPO:$revision"
+          # The registry manifest, not the local image ID, is the test subject.
+          manifest="$RUNNER_TEMP/quincy.manifest.json"
+          rockcraft.skopeo inspect --raw "docker://$REPO:$revision" > "$manifest"
+          jq -e '(.config.digest | type == "string") and (.layers | type == "array")' "$manifest" >/dev/null
+          observed=$(sha256sum "$manifest")
+          digest=sha256:${observed%% *}
+          report=$(bash scripts/quincy-smoke "$REPO@$digest" "$package")
+          printf 'tag=%s\ndigest=%s\nversion=%s\npackage=%s\n' "$revision" "$digest" "$version" "$package" >> "$GITHUB_OUTPUT"
+          printf 'Tested `%s:%s` at `%s` (%s).\n' "$REPO" "$revision" "$digest" "$report" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Inventory the tested image
+        shell: bash
+        env:
+          DIGEST: ${{ steps.revision.outputs.digest }}
+        run: |
+          set -euo pipefail
+          syft_dir=$(mktemp -d)
+          trap 'rm -rf "$syft_dir"' EXIT
+          version=1.57.2
+          curl --fail --location --silent --show-error --retry 2 --max-time 180 \
+            "https://github.com/anchore/syft/releases/download/v$version/syft_${version}_linux_amd64.tar.gz" -o "$syft_dir/syft.tar.gz"
+          (cd "$syft_dir" && echo 'ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b  syft.tar.gz' | sha256sum -c - && tar -xzf syft.tar.gz syft)
+          PATH="$syft_dir:$PATH" bash scripts/quincy-inventory "$REPO@$DIGEST" "$RUNNER_TEMP/inventory"
+
+      - name: Hand inventory to the publisher
+        id: assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: inventory-${{ steps.revision.outputs.tag }}
+          path: ${{ runner.temp }}/inventory
+          if-no-files-found: error
+
+  admit:
+    needs: release_to_registry
+    if: github.repository == 'canonical/ceph-containers' && github.ref == 'refs/heads/stable/quincy'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    outputs:
+      release: ${{ steps.publish.outputs.release }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.release_to_registry.outputs.inventory }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/inventory
+      - uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef # v3.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Prepare inventory release, then update and verify quincy-edge
+        id: publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DIGEST: ${{ needs.release_to_registry.outputs.digest }}
+          REVISION: ${{ needs.release_to_registry.outputs.revision }}
+          VERSION: ${{ needs.release_to_registry.outputs.version }}
+          PKG_VERSION: ${{ needs.release_to_registry.outputs.package }}
+        run: bash scripts/admit-quincy-edge "$RUNNER_TEMP/inventory"
+
+  publish_receipt:
+    needs: admit
+    if: github.repository == 'canonical/ceph-containers' && github.ref == 'refs/heads/stable/quincy' && needs.admit.outputs.release != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the inventory as a prerelease (never Latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.admit.outputs.release }}
+        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false

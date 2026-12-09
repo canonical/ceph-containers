@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Called by the serialized Quincy publisher, after digest qualification and inventory.
+set -euo pipefail
+assets=${1:?expected inventory directory}
+[[ $GITHUB_REPOSITORY == canonical/ceph-containers && $GITHUB_REF == refs/heads/stable/quincy ]]
+repo=ghcr.io/canonical/ceph
+stamp=${REVISION#"$VERSION"-amd64-}
+version=$(bash "$(dirname "$0")/quincy-version" "$PKG_VERSION")
+[[ $version == "$VERSION" ]]
+[[ $stamp =~ ^[0-9]{8}T[0-9]{9}Z$ && $REVISION == "$VERSION-amd64-$stamp" ]]
+[[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
+tag=rock/quincy/$VERSION/amd64/$stamp
+
+head=$(git ls-remote --exit-code origin refs/heads/stable/quincy | cut -f1)
+if [[ $head != "$GITHUB_SHA" ]]; then
+    echo 'Skipped edge update: stable/quincy has advanced.' >> "$GITHUB_STEP_SUMMARY"
+    exit 0
+fi
+observed=$(skopeo inspect --raw "docker://$repo:$REVISION" | sha256sum)
+[[ sha256:${observed%% *} == "$DIGEST" ]]
+files=("$assets/sbom.spdx.json" "$assets/packages.tsv" "$assets/kubectl.txt")
+for file in "${files[@]}"; do test -s "$file"; done
+notes=$(mktemp)
+trap 'rm -f "$notes"' EXIT
+printf 'Image revision: `%s:%s`\n\nPull by digest: `%s@%s`\n\nBuilt on Ubuntu 22.04 (Jammy) for `linux/amd64`; installed `ceph-common` version: `%s`.\n\nSource: [%s](%s/%s/commit/%s) · [Qualification run](%s/%s/actions/runs/%s/attempts/%s)\n\nAssets from the tested digest: SPDX SBOM, Ubuntu package inventory and kubectl binary/build metadata.\n' \
+    "$repo" "$REVISION" "$repo" "$DIGEST" "$PKG_VERSION" \
+    "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA" \
+    "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$notes"
+# Recover a draft from a failed upload without touching a published release.
+if existing=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,targetCommitish 2>/dev/null); then
+    jq -e --arg sha "$GITHUB_SHA" '.isDraft and .targetCommitish == $sha' <<< "$existing" >/dev/null
+else
+    gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --latest=false \
+        --title "Quincy $VERSION — $stamp (amd64)" --notes-file "$notes"
+fi
+gh release upload "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+
+# Check freshness again after the release upload, immediately before the only alias write.
+head=$(git ls-remote --exit-code origin refs/heads/stable/quincy | cut -f1)
+if [[ $head != "$GITHUB_SHA" ]]; then
+    echo 'Skipped edge update: stable/quincy has advanced; inventory remains a draft.' >> "$GITHUB_STEP_SUMMARY"
+    exit 0
+fi
+alias=quincy-edge
+docker buildx imagetools create --prefer-index=false --tag "$repo:$alias" "$repo@$DIGEST"
+actual=$(skopeo inspect --raw "docker://$repo:$alias" | sha256sum)
+[[ sha256:${actual%% *} == "$DIGEST" ]] || { echo "Digest mismatch for $alias" >&2; exit 1; }
+printf 'release=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+printf 'Verified `%s:%s` at `%s`; inventory receipt `%s`.\n' "$repo" "$alias" "$DIGEST" "$tag" >> "$GITHUB_STEP_SUMMARY"

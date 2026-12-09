@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Read the version adopted by Rockcraft from the packed archive's OCI config.
+set -euo pipefail
+rock=${1:?expected a ROCK archive}
+if ! rockcraft.skopeo inspect --config "oci-archive:$rock" | jq -er '
+    select(.os == "linux" and .architecture == "amd64") |
+    .config.Labels["org.opencontainers.image.version"] |
+    strings | select(test("^17\\.2\\.[0-9]+$"))'; then
+    echo 'Expected a packed linux/amd64 ROCK with an adopted Quincy version' >&2
+    exit 1
+fi

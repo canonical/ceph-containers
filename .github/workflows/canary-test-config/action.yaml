@@ -4,38 +4,43 @@ inputs:
   github-token:
     description: GITHUB_TOKEN from the calling workflow
     required: true
+  rook-version:
+    description: Rook release matching the operator image used by the canary
+    required: true
 
 runs:
   using: "composite"
   steps:
     - name: setup golang
-      uses: actions/setup-go@v2
+      uses: actions/setup-go@v5
       with:
-        go-version: 1.18
+        go-version: '1.24'
+        cache: false
 
     - name: setup minikube
-      uses: manusa/actions-setup-minikube@v2.7.2
+      uses: manusa/actions-setup-minikube@v2.16.1
       with:
-        minikube version: "v1.28.0"
-        kubernetes version: "v1.25.0"
+        minikube version: 'v1.38.1'
+        # The Rook 1.12 CI helpers use Kubernetes 1.28 tooling. Keep the
+        # host driver and Docker runtime for the node's disks and local registry.
+        kubernetes version: 'v1.28.15'
+        driver: none
+        container runtime: docker
         start args: --memory 6g --cpus=2 --addons ingress
         github token: ${{ inputs.github-token }}
 
-    - name: download rook release
-      uses: robinraju/release-downloader@v1.6
-      with: 
-        repository: "rook/rook"
-        tag: "v1.12.8"
-        tarBall: true
-        
-        
-    - name: Run a multi-line script
-      shell: bash --noprofile --norc -eo pipefail -x {0}
+    - name: Download matching Rook sources
+      shell: bash
+      env:
+        ROOK_VERSION: ${{ inputs.rook-version }}
       run: |
-        tar xf rook-*.tar.gz
-        rm -f *.tar.gz
-        mv rook-* rook
-        
+        archive=$(mktemp)
+        trap 'rm -f "$archive"' EXIT
+        curl -fsSL --retry 3 --max-time 120 \
+          "https://github.com/rook/rook/archive/refs/tags/$ROOK_VERSION.tar.gz" -o "$archive"
+        mkdir rook
+        tar -xzf "$archive" -C rook --strip-components=1
+
     - name: print k8s cluster status
       shell: bash --noprofile --norc -eo pipefail -x {0}
       run: cd rook ; ./tests/scripts/github-action-helper.sh print_k8s_cluster_status

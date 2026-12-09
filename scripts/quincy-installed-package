@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Report the full version of ceph-common installed in a loaded or pulled image.
+set -euo pipefail
+image=${1:?expected an image reference}
+installed=$(docker run --rm --pull=never --entrypoint dpkg-query "$image" -W \
+    '-f=${db:Status-Status}\t${Version}\t${Architecture}' ceph-common)
+IFS=$'\t' read -r status package arch extra <<< "$installed"
+if [[ $status != installed || $arch != amd64 || -n $extra || $installed == *$'\n'* ]]; then
+    echo "Installed ceph-common ($installed) does not match an installed amd64 package" >&2
+    exit 1
+fi
+bash "$(dirname "$0")/quincy-version" "$package" >/dev/null
+printf '%s\n' "$package"
