@@ -1,0 +1,15 @@
+name: Setup crane
+description: Install the pinned crane binary on a Linux amd64 runner
+runs:
+  using: composite
+  steps:
+    - name: Install pinned crane
+      shell: bash
+      run: |
+        dir=$(mktemp -d "$RUNNER_TEMP/crane.XXXXXX")
+        cd "$dir"
+        curl -fsSL --retry 2 --max-time 90 -o crane.tar.gz \
+          https://github.com/google/go-containerregistry/releases/download/v0.21.5/go-containerregistry_Linux_x86_64.tar.gz
+        echo '9f823ae5ee25803161110f957b5fd4538f714d40cdf25dacb4914fefafd246bf  crane.tar.gz' | sha256sum -c -
+        tar -xzf crane.tar.gz crane
+        printf '%s\n' "$dir" >> "$GITHUB_PATH"

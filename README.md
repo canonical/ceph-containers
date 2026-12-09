@@ -31,7 +31,13 @@ After digest-pinned smoke and inventory checks, the maintenance publisher moves
 only `squid-edge-amd64` and `squid-edge`. It publishes the SPDX SBOM, installed
 package list and kubectl build metadata on a GitHub prerelease under
 `rock/squid/19.2.3/amd64/<timestamp>`. It does not change `squid`, `latest` or
-`dev-edge`. The legacy manual release workflow remains separate.
+`dev-edge`. The legacy release and PR-labeled hotfix workflows are removed
+from this branch.
+
+PR CI and the edge publisher run the same disposable-registry checks. Edge
+publishing stops if those checks fail. See the [Squid edge runbook](docs/publishing-and-promotion.md)
+for what is tested and how to recover a partial update. Beta is not configured
+on this branch.
 
 ## Supported features
 

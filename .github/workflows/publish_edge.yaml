@@ -1,22 +1,28 @@
 name: Release Ceph Rocks Edge
-# This branch owns Squid edge only.
 on:
   push:
     branches: ['stable/squid']
-  # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
 
 env:
   TARGET_ARCH: amd64
+
+permissions: {}
 
 concurrency:
   group: ceph-edge-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  edge-registry-tests:
+    if: github.repository == 'canonical/ceph-containers' && github.ref == 'refs/heads/stable/squid'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/squid_edge_registry_tests.yaml
+
   release_to_registry:
     name: Release Ceph Rocks Edge to GHCR
-    if: github.ref == 'refs/heads/stable/squid'
+    needs: edge-registry-tests
     runs-on: ubuntu-22.04
     outputs:
       revision: ${{ steps.revision.outputs.tag }}
@@ -74,6 +80,7 @@ jobs:
       - name: Add cephadm image label
         run: scripts/add-oci-label ${{ steps.rockcraft.outputs.rock }} ceph True
 
+      - uses: ./.github/actions/setup-crane
       - name: Stage the unique Squid revision and smoke-test its registry digest
         id: revision
         shell: bash
@@ -88,20 +95,7 @@ jobs:
           revision=$(bash scripts/squid-revision "$VERSION" "$TARGET_ARCH")
           rockcraft.skopeo --insecure-policy copy "oci-archive:$ROCK" "docker-daemon:$REPO:$revision"
           docker push "$REPO:$revision"
-          # The registry manifest, not the local image ID, is the test subject.
-          observed=$(rockcraft.skopeo inspect --raw "docker://$REPO:$revision" | sha256sum)
-          digest=sha256:${observed%% *}
-          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
-          image=$REPO@$digest
-          docker pull "$image"
-          [[ $(docker image inspect --format '{{index .Config.Labels "ceph"}}' "$image") == True ]]
-          installed=$(docker run --rm --entrypoint dpkg-query "$image" -W '-f=${Version}' ceph-common)
-          [[ $(bash scripts/squid-version "$installed") == "$VERSION" ]]
-          version=$(docker run --rm --entrypoint ceph "$image" --version)
-          [[ $version == "ceph version $VERSION "* ]]
-          echo "tag=$revision" >> "$GITHUB_OUTPUT"
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-          echo "Tested \`$REPO:$revision\` at \`$image\` ($version)." >> "$GITHUB_STEP_SUMMARY"
+          bash scripts/qualify-squid-edge "$REPO" "$revision" "$VERSION"
 
       - name: Inventory the tested image
         env:
@@ -140,7 +134,6 @@ jobs:
 
   admit:
     needs: release_to_registry
-    if: github.ref == 'refs/heads/stable/squid'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -149,6 +142,7 @@ jobs:
       release: ${{ steps.publish.outputs.release }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: ./.github/actions/setup-crane
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           artifact-ids: ${{ needs.release_to_registry.outputs.inventory }}
@@ -167,8 +161,7 @@ jobs:
           DIGEST: ${{ needs.release_to_registry.outputs.digest }}
           REVISION: ${{ needs.release_to_registry.outputs.revision }}
           VERSION: ${{ needs.release_to_registry.outputs.version }}
-          SKOPEO: skopeo
-        run: bash scripts/admit-squid-edge "$RUNNER_TEMP/inventory"
+        run: bash scripts/admit-squid-edge "$RUNNER_TEMP/inventory" ghcr.io/canonical/ceph
 
   publish_receipt:
     needs: admit
