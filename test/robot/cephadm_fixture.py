@@ -17,6 +17,25 @@ import uuid
 GIB = 1024**3
 HEARTBEAT_SECONDS = 30
 WORK = "/root/ceph-feature-smoke"
+# Official curl 8.24.0, pinned to the linux/amd64 manifest.
+RGW_CURL_IMAGE = (
+    "quay.io/curl/curl@sha256:"
+    "dfbd2ed6ce77105eeb4d1311db1b852c8263bc77d14f69bc1324002f1bbfee3a"
+)
+GUESTS = {"quincy": "ubuntu:22.04", "squid": "ubuntu:24.04",
+          "tentacle": "ubuntu:26.04"}
+
+
+def rgw_tls_spec(series, port, pem=None):
+    spec = {"ssl": True, "rgw_frontend_type": "beast",
+            "rgw_frontend_port": port}
+    if series in {"quincy", "squid"}:
+        if not pem:
+            raise ValueError("RGW needs a certificate and private key PEM")
+        spec["rgw_frontend_ssl_certificate"] = pem
+    else:
+        spec["generate_cert"] = True
+    return spec
 
 
 def check_capacity(cpus, memory, disk, kvm):
@@ -172,6 +191,8 @@ class Cluster:
         self.rock = rock
         self.requested_image = image
         self.source_metadata = {}
+        self.series = "tentacle"
+        self.guest_image = GUESTS[self.series]
         self.output = output
         self.cmd = Commands(output, progress=progress)
         suffix = uuid.uuid4().hex[:8]
@@ -200,6 +221,16 @@ class Cluster:
                          "shell", "--mount", f"{WORK}:/work", "--",
                          *args, **kwargs)
 
+    def rgw_curl(self, *args, credentials):
+        # The fixture files are root-owned. Drop capabilities and keep the
+        # writable bind mount scoped to this fixture's working directory.
+        return self.node(
+            self.nodes[0], "docker", "run", "--rm", "-i", "--network=host",
+            "--user=0:0", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+            "--read-only", "--volume", f"{WORK}:{WORK}", "--entrypoint",
+            "curl", RGW_CURL_IMAGE, "--disable", "--config", "-", *args,
+            input=f"user = {json.dumps(credentials)}\n", sensitive=True)
+
     def ceph(self, *args, **kwargs):
         return self.container("ceph", *args, **kwargs)
 
@@ -211,8 +242,8 @@ class Cluster:
                   path, input=text, sensitive=True)
 
     def pin_image(self):
-        # Ceph 20.2 includes NFS and iSCSI in CEPH_IMAGE_TYPES; they use the
-        # same container_image option as the core and mirror daemons.
+        # NFS and iSCSI are CEPH_IMAGE_TYPES on the supported releases;
+        # they use the same container_image option as core and mirror daemons.
         self.ceph("config", "set", "global", "container_image", self.image)
 
     def service_ready(self, name, count=1):
@@ -237,12 +268,18 @@ class Cluster:
             if (info.get("Architecture") != "amd64"
                     or info.get("Os") != "linux"):
                 raise RuntimeError("Expected a linux/amd64 candidate image")
-            if (info.get("Labels") or {}).get("ceph") != "True":
+            labels = info.get("Labels") or {}
+            if labels.get("ceph") != "True":
                 raise RuntimeError("Candidate lacks cephadm's ceph=True label")
             pinned = pinned_reference(self.requested_image, info["Digest"])
+            version = labels.get("org.opencontainers.image.version", "")
+            self.series = {"17": "quincy", "19": "squid"}.get(
+                version.partition(".")[0], "tentacle")
+            self.guest_image = GUESTS[self.series]
             self.source_metadata = {"requested_image": self.requested_image,
                                     "source_image": pinned,
-                                    "platform": "linux/amd64"}
+                                    "platform": "linux/amd64",
+                                    "version": version}
             return f"docker://{pinned}"
         digest = hashlib.sha256()
         with self.rock.open("rb") as stream:
@@ -297,7 +334,7 @@ class Cluster:
             self.cmd.run(["iptables", "-I", "FORWARD", *rule])
             self.rules.append(rule)
         for index, name in enumerate(self.nodes):
-            self.lxc("init", "--vm", "ubuntu:26.04", name,
+            self.lxc("init", "--vm", self.guest_image, name,
                      "--network", self.network, "--storage", "default",
                      "-c", "limits.cpu=2", "-c", "limits.memory=6GiB",
                      "-d", "root,size=15GiB", timeout=600,
@@ -342,7 +379,8 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
         (self.output / "candidate.json").write_text(json.dumps({
             **self.source_metadata, "image": self.image,
             "manifest_digest": self.image.rpartition("@")[2],
-            "nodes": self.ips}, indent=2))
+            "series": self.series,
+            "guest_image": self.guest_image, "nodes": self.ips}, indent=2))
         self.node(seed, "cephadm", "--image", self.image, "bootstrap",
                   "--mon-ip", self.ips[seed], "--skip-dashboard",
                   "--skip-monitoring-stack", timeout=900,
@@ -435,6 +473,10 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
                     text = str(error)
                 (self.output / f"ceph-{name}.json").write_text(
                     self.cmd.redact(text))
+
+    def should_retain(self, status, *, retain_on_failure):
+        return (retain_on_failure and status == "FAIL"
+                and bool(self.cleanup_commands()))
 
     def cleanup_commands(self):
         commands = []

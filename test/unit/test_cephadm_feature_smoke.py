@@ -147,6 +147,18 @@ class SmokeTests(unittest.TestCase):
                     self.assertIn("--preserve-digests", copy)
                     self.assertEqual(copy[-2:], [source, f"docker://{mirror}"])
 
+    def test_registry_mirror_rejects_a_source_without_at_digest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cluster = smoke.Cluster(None, Path(tmp))
+            cluster.cmd.run = mock.Mock()
+            for source in ("docker://ghcr.io/canonical/ceph:edge",
+                           "docker://sha256:" + "a" * 64):
+                with self.subTest(source=source):
+                    with self.assertRaisesRegex(RuntimeError,
+                                                "must include its digest"):
+                        cluster.mirror_candidate(source, "localhost/ceph:edge")
+            cluster.cmd.run.assert_not_called()
+
     def test_archive_mirror_uses_its_registry_digest(self):
         digest = "sha256:" + "a" * 64
         source = "oci-archive:candidate.rock"
@@ -172,6 +184,88 @@ class SmokeTests(unittest.TestCase):
             self.assertEqual(cluster.source_metadata["sha256"],
                              hashlib.sha256(rock.read_bytes()).hexdigest())
             cluster.cmd.run.assert_not_called()
+
+    def test_published_artifact_selects_guest_from_version_not_tag(self):
+        digest = "sha256:" + "a" * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            for version, label, series, guest in (
+                    ("17.2.9", {"ceph": "True"}, "quincy", "ubuntu:22.04"),
+                    ("19.2.3", {"ceph": "True"}, "squid", "ubuntu:24.04"),
+                    ("20.2.4", {"ceph": "True"}, "tentacle", "ubuntu:26.04")):
+                with self.subTest(series=series):
+                    image = "ghcr.io/canonical/ceph@" + digest
+                    cluster = smoke.Cluster(None, Path(tmp), image=image)
+                    label["org.opencontainers.image.version"] = version
+                    label["org.opencontainers.image.title"] = "ceph"
+                    info = {"Architecture": "amd64", "Os": "linux",
+                            "Digest": digest, "Labels": label}
+                    cluster.cmd.run = mock.Mock(return_value=json.dumps(info))
+                    try:
+                        self.assertEqual(cluster.resolve_source(),
+                                         "docker://" + image)
+                        self.assertEqual(getattr(cluster, "series", None),
+                                         series)
+                        self.assertEqual(getattr(cluster, "guest_image", None),
+                                         guest)
+                    except RuntimeError as error:
+                        self.fail(f"Published {series} rejected: {error}")
+
+    def test_unlabelled_quincy_is_rejected_at_resolution_and_mirror(self):
+        digest = "sha256:" + "a" * 64
+        image = "ghcr.io/canonical/ceph@" + digest
+        mirror = "registry.example:5000/canonical/ceph:candidate"
+        info = {"Architecture": "amd64", "Os": "linux", "Digest": digest,
+                "Labels": {"org.opencontainers.image.title": "ceph",
+                           "org.opencontainers.image.version": "17.2.9"}}
+        with tempfile.TemporaryDirectory() as tmp:
+            cluster = smoke.Cluster(None, Path(tmp), image=image)
+            cluster.cmd.run = mock.Mock(return_value=json.dumps(info))
+            with self.subTest(stage="resolve"):
+                with self.assertRaisesRegex(RuntimeError, "ceph=True"):
+                    cluster.resolve_source()
+            cluster.cmd.run = mock.Mock(side_effect=["", json.dumps(info)])
+            with self.subTest(stage="mirror"):
+                with self.assertRaisesRegex(RuntimeError, "ceph=True"):
+                    cluster.mirror_candidate(f"docker://{image}", mirror)
+
+    def test_rgw_curl_uses_one_pinned_client_and_keeps_creds_off_argv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cluster = smoke.Cluster(None, Path(tmp))
+            cluster.node = mock.Mock(return_value="\n200")
+            for series in ("quincy", "squid", "tentacle"):
+                with self.subTest(series=series):
+                    cluster.series = series
+                    client = getattr(cluster, "rgw_curl", None)
+                    self.assertIsNotNone(client, "pinned RGW client missing")
+                    self.assertEqual(client("-X", "GET", "https://rgw:8443/",
+                                            credentials="access:secret"),
+                                     "\n200")
+                    args, kwargs = cluster.node.call_args
+                    self.assertEqual(args[:3], (cluster.nodes[0], "docker",
+                                                "run"))
+                    self.assertEqual(args.count(smoke.RGW_CURL_IMAGE), 1)
+                    self.assertRegex(smoke.RGW_CURL_IMAGE,
+                                     r"@sha256:[0-9a-f]{64}$")
+                    self.assertIn(f"{smoke.WORK}:{smoke.WORK}", args)
+                    self.assertNotIn("access:secret", args)
+                    self.assertEqual(kwargs, {
+                        "input": 'user = "access:secret"\n',
+                        "sensitive": True})
+
+    def test_rgw_tls_uses_supplied_pem_only_on_legacy_releases(self):
+        spec = getattr(smoke, "rgw_tls_spec", None)
+        self.assertIsNotNone(spec, "release-specific RGW TLS is missing")
+        self.assertEqual(spec("tentacle", 8443), {
+            "ssl": True, "rgw_frontend_type": "beast",
+            "rgw_frontend_port": 8443, "generate_cert": True})
+        for series in ("quincy", "squid"):
+            with self.subTest(series=series):
+                self.assertEqual(spec(series, 8443, "test-pem"), {
+                    "ssl": True, "rgw_frontend_type": "beast",
+                    "rgw_frontend_port": 8443,
+                    "rgw_frontend_ssl_certificate": "test-pem"})
+                with self.assertRaisesRegex(ValueError, "PEM"):
+                    spec(series, 8443)
 
     def test_osd_readiness_counts_up_and_in_not_only_total(self):
         status = {"osdmap": {"num_osds": 3, "num_up_osds": 2,
@@ -215,6 +309,18 @@ class SmokeTests(unittest.TestCase):
             self.assertNotIn("secret-value", str(raised.exception))
             self.assertNotIn("secret-value",
                              (Path(tmp) / "commands.log").read_text())
+
+    def test_only_failed_debug_runs_with_resources_are_retained(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cluster = smoke.Cluster(None, Path(tmp))
+            should_retain = getattr(cluster, "should_retain", None)
+            self.assertIsNotNone(should_retain, "fixture retention missing")
+            self.assertFalse(should_retain("FAIL", retain_on_failure=True))
+            # Provisioning can stop after creating only the bridge.
+            cluster.network_created = True
+            self.assertTrue(should_retain("FAIL", retain_on_failure=True))
+            self.assertFalse(should_retain("FAIL", retain_on_failure=False))
+            self.assertFalse(should_retain("PASS", retain_on_failure=True))
 
     def test_diagnostics_dont_export_service_specs_or_other_instances(self):
         with tempfile.TemporaryDirectory() as tmp:
