@@ -38,8 +38,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
                          "promotion-registry-tests")
         self.assertEqual(jobs["admit"]["needs"], "release_to_registry")
         self.assertEqual(jobs["publish_receipt"]["needs"], "admit")
-        for name in ("release_to_registry", "admit", "publish_receipt"):
-            self.assertNotIn("always()", jobs[name].get("if", ""))
+        # Without an override, Actions requires successful dependencies.
+        for name in ("release_to_registry", "admit"):
+            self.assertNotIn("if", jobs[name])
+        self.assertNotIn("always()", jobs["publish_receipt"]["if"])
         stage = jobs["release_to_registry"]
         self.assertEqual(stage["outputs"]["digest"],
                          "${{ steps.revision.outputs.digest }}")
@@ -61,7 +63,17 @@ class ReleaseWorkflowTests(unittest.TestCase):
         jobs = beta["jobs"]
         preflight = jobs["promotion-registry-tests"]
         self.assertEqual(preflight["uses"], REGISTRY_TESTS)
-        self.assertEqual(jobs["resolve"]["needs"], "promotion-registry-tests")
+        resolve = jobs["resolve"]
+        self.assertEqual(resolve["needs"], "promotion-registry-tests")
+        self.assertNotIn("if", resolve)
+        pin = next(item for item in resolve["steps"]
+                   if item.get("id") == "pin")
+        self.assertEqual(pin["run"].split(), [
+            "python3", "scripts/promote-tentacle-beta", "resolve",
+        ])
+        for name in ("image", "digest"):
+            self.assertEqual(resolve["outputs"][name],
+                             f"${{{{ steps.pin.outputs.{name} }}}}")
         self.assertEqual(jobs["qualify"]["needs"], "resolve")
         self.assertEqual(jobs["qualify"]["with"]["image"],
                          "${{ needs.resolve.outputs.image }}")
@@ -82,8 +94,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual({name for name, job in jobs.items()
                           if job["permissions"].get("packages") == "write"},
                          {"publish"})
-        for name in ("resolve", "qualify", "publish"):
-            self.assertNotIn("always()", jobs[name].get("if", ""))
+        for name in ("qualify", "publish"):
+            self.assertNotIn("always()", jobs[name]["if"])
 
     def test_canary_runs_the_read_only_registry_suite(self):
         canary = load("build_and_test.yaml")
