@@ -1,11 +1,21 @@
 # Tentacle publishing and promotion
 
-## Pilot: `linux/amd64` edge → beta
+## Publishing on `main`
 
-The edge publisher builds once, checks a timestamped revision by GHCR manifest
-digest, moves the edge aliases and publishes a GitHub inventory prerelease. A
-revision tag alone is not evidence of edge admission. The beta workflow uses
-that publisher's receipt; it never builds or changes edge.
+Only the Tentacle edge publisher and beta promoter publish images from `main`.
+The legacy version-tag release and PR-labeled hotfix publishers are retired
+here. Existing stable refs still have their own workflows; backport or retire
+them on those refs separately. This change does not enable registry cleanup.
+
+The edge publisher runs the release validation suite before building. It
+builds once, checks a timestamped revision by GHCR manifest digest, moves the
+edge aliases and publishes a GitHub inventory prerelease. A revision tag alone
+is not evidence of edge admission. If edge tags split during a write, rerun the
+failed admission job while the same commit is still the tip of `main`. If only
+receipt publication failed, rerun that job rather than rebuilding. Beta uses
+that publisher's public receipt; it never builds or changes edge.
+
+## Pilot: `linux/amd64` edge → beta
 
 | Trigger | Qualification | Published aliases |
 | --- | --- | --- |
@@ -19,6 +29,12 @@ stable, bare release, `latest`, `dev-edge` or edge alias moves in this workflow.
 
 ### What a run verifies and records
 
+Every scheduled or manual promotion starts with the [local registry regression
+suite](../test/promotion/README.md) on a GitHub-hosted runner. A failed suite
+blocks edge resolution, smoke and publishing. This checks the promotion code
+without production credentials or a Ceph cluster; it does not replace the live
+Cephadm gate.
+
 1. Read both beta aliases, then sample both Tentacle edge aliases. The edge
    aliases must agree on a single manifest. Verify the public inventory
    prerelease, Git tag and successful `publish_edge.yaml` run on this repo's
@@ -29,8 +45,9 @@ stable, bare release, `latest`, `dev-edge` or edge alias moves in this workflow.
    initial state with both beta aliases absent is allowed.
 2. If both beta aliases already match the digest, record `no-change` without
    provisioning VMs or requesting write access. Otherwise call the reusable
-   smoke with that digest and no package credentials. A failed or cancelled
-   smoke never reaches the writer. A later tick can retry a failed digest;
+   smoke with that digest and no package credentials. The smoke fixture
+   verifies that its local mirror has the same digest before bootstrapping.
+   A failed or cancelled smoke never reaches the writer. A later tick can retry a failed digest;
    there is no failed-attempt cache in this pilot.
 3. The serialized writer rechecks the pinned revision and receipt and compares
    both beta aliases with the initial snapshot. A newer edge can coexist with

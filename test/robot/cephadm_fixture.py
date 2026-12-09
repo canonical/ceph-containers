@@ -252,6 +252,28 @@ class Cluster:
                                 "sha256": digest.hexdigest()}
         return f"oci-archive:{self.rock}"
 
+    def mirror_candidate(self, source, tagged):
+        copy = ["rockcraft.skopeo", "--insecure-policy", "--override-arch",
+                "amd64", "copy", "--dest-tls-verify=false"]
+        expected_digest = None
+        if source.startswith("docker://"):
+            expected_digest = source.rpartition("@")[2]
+            if not re.fullmatch(r"sha256:[0-9a-f]{64}", expected_digest):
+                raise RuntimeError("Registry source must include its digest")
+            copy.append("--preserve-digests")
+        self.cmd.run([*copy, source, f"docker://{tagged}"], timeout=600,
+                     label="Copying the candidate to the fixture registry")
+        image_info = json.loads(self.cmd.run([
+            "rockcraft.skopeo", "inspect", "--no-tags", "--tls-verify=false",
+            f"docker://{tagged}"]))
+        if (image_info.get("Labels") or {}).get("ceph") != "True":
+            raise RuntimeError("Candidate lacks cephadm's ceph=True label")
+        digest = image_info.get("Digest")
+        if expected_digest is not None and digest != expected_digest:
+            raise RuntimeError(f"Candidate mirror digest {digest!r} does not "
+                               f"match source digest {expected_digest}")
+        return pinned_reference(tagged, digest or "")
+
     def provision(self):
         memory = int(next(
             line.split()[1]
@@ -316,20 +338,10 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
         wait_for("registry", lambda: self.node(
             seed, "curl", "-fsS", f"http://{registry}/v2/") == "{}")
         tagged = f"{registry}/canonical/ceph:candidate"
-        self.cmd.run(["rockcraft.skopeo", "--insecure-policy",
-                      "--override-arch", "amd64", "copy",
-                      "--dest-tls-verify=false", source,
-                      f"docker://{tagged}"], timeout=600,
-                     label="Copying the candidate to the fixture registry")
-        image_info = json.loads(self.cmd.run([
-            "rockcraft.skopeo", "inspect", "--no-tags", "--tls-verify=false",
-            f"docker://{tagged}"]))
-        if (image_info.get("Labels") or {}).get("ceph") != "True":
-            raise RuntimeError("Candidate lacks cephadm's ceph=True label")
-        self.image = pinned_reference(tagged, image_info["Digest"])
+        self.image = self.mirror_candidate(source, tagged)
         (self.output / "candidate.json").write_text(json.dumps({
             **self.source_metadata, "image": self.image,
-            "manifest_digest": image_info["Digest"],
+            "manifest_digest": self.image.rpartition("@")[2],
             "nodes": self.ips}, indent=2))
         self.node(seed, "cephadm", "--image", self.image, "bootstrap",
                   "--mon-ip", self.ips[seed], "--skip-dashboard",

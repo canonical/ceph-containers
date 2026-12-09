@@ -124,6 +124,42 @@ class SmokeTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "ceph=True"):
                 cluster.resolve_source()
 
+    def test_registry_mirror_must_report_the_source_digest(self):
+        digest = "sha256:" + "a" * 64
+        source = f"docker://ghcr.io/canonical/ceph@{digest}"
+        mirror = "registry.example:5000/canonical/ceph:candidate"
+        with tempfile.TemporaryDirectory() as tmp:
+            cluster = smoke.Cluster(None, Path(tmp))
+            for reported in ("sha256:" + "b" * 64, None, digest):
+                with self.subTest(reported=reported):
+                    info = {"Labels": {"ceph": "True"}, "Digest": reported}
+                    cluster.cmd.run = mock.Mock(
+                        side_effect=["", json.dumps(info)])
+                    if reported != digest:
+                        with self.assertRaisesRegex(RuntimeError,
+                                                    "mirror digest"):
+                            cluster.mirror_candidate(source, mirror)
+                    else:
+                        actual = cluster.mirror_candidate(source, mirror)
+                        repo = mirror.removesuffix(":candidate")
+                        self.assertEqual(actual, f"{repo}@{digest}")
+                    copy = cluster.cmd.run.call_args_list[0].args[0]
+                    self.assertIn("--preserve-digests", copy)
+                    self.assertEqual(copy[-2:], [source, f"docker://{mirror}"])
+
+    def test_archive_mirror_uses_its_registry_digest(self):
+        digest = "sha256:" + "a" * 64
+        source = "oci-archive:candidate.rock"
+        mirror = "registry.example:5000/canonical/ceph:candidate"
+        with tempfile.TemporaryDirectory() as tmp:
+            cluster = smoke.Cluster(Path("candidate.rock"), Path(tmp))
+            info = {"Labels": {"ceph": "True"}, "Digest": digest}
+            cluster.cmd.run = mock.Mock(side_effect=["", json.dumps(info)])
+            self.assertEqual(cluster.mirror_candidate(source, mirror),
+                             f"registry.example:5000/canonical/ceph@{digest}")
+            self.assertNotIn("--preserve-digests",
+                             cluster.cmd.run.call_args_list[0].args[0])
+
     def test_local_archive_source_still_records_its_checksum(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -198,9 +234,7 @@ class SmokeTests(unittest.TestCase):
 class WorkflowTests(unittest.TestCase):
     def test_build_jobs_keep_standard_runners_and_local_rockcraft(self):
         for name, runner in (("build_and_test", "ubuntu-latest"),
-                             ("publish_edge", "ubuntu-22.04"),
-                             ("publish_release", "ubuntu-22.04"),
-                             ("publish_hotfix", "ubuntu-22.04")):
+                             ("publish_edge", "ubuntu-22.04")):
             with self.subTest(workflow=name):
                 text = (ROOT / f".github/workflows/{name}.yaml").read_text()
                 if name == "build_and_test":

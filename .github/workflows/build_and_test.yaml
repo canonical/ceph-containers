@@ -17,6 +17,11 @@ defaults:
     shell: bash --noprofile --norc -eo pipefail -x {0}
 
 jobs:
+  promotion-registry-tests:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/tentacle_promotion_registry_tests.yaml
+
   build-rock:
     runs-on: ubuntu-latest
     steps:

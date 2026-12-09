@@ -120,6 +120,10 @@ class BetaFixture:
             self.beta.publish(self.registry, self.api, self.subject, outcome)
 
     @keyword
+    def only_beta_aliases_were_written(self):
+        assert self.writes == ["tentacle-beta-amd64", "tentacle-beta"]
+
+    @keyword
     def no_beta_writes_were_attempted(self):
         assert not self.writes, self.writes
 
