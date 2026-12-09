@@ -22,6 +22,8 @@ jobs:
       - name: Check Tentacle release workflow wiring
         shell: bash
         run: uv run --no-project --with pyyaml==6.0.3 python test/promotion/check_workflows.py
+      - name: Check Cephadm fixture helpers
+        run: python3 -m unittest discover -s test/unit -v
       - name: Test Tentacle release helpers against a disposable loopback registry
         shell: bash
         run: |

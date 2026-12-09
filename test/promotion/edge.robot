@@ -7,6 +7,22 @@ Suite Teardown      Stop Disposable Registry
 Test Setup          Prepare Edge Publication
 
 *** Test Cases ***
+Edge Smoke Tests The Staged Digest Rather Than The Edge Alias
+    Given Both Edge And Beta Start On Digest A
+    When Edge Smoke Runs Against The Staged Revision
+    Then Edge Smoke Should Use Only The Staged Digest
+    And Every Edge Alias Should Point To    ${A}
+
+Failed Edge Smoke Does Not Hand A Digest To Admission
+    [Template]    Edge Smoke Should Fail Without Admission Outputs
+    pull
+    inspect
+    label
+    dpkg-query
+    package
+    ceph
+    version
+
 Only Edge Aliases Move To The Qualified Digest
     Given Both Edge And Beta Start On Digest A
     When The Edge Writer Runs Successfully

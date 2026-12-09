@@ -30,9 +30,11 @@ uvx --with tox-uv tox -e cephadm-smoke-dryrun
 ```
 
 Then run the same suite live. Use a fully qualified public registry reference;
-a digest is preferred. An explicit tag is resolved before any VM is created.
-For a local archive, set `CEPH_ROCK=/path/to/candidate.rock` instead of
-`CEPH_IMAGE`. The candidate must have the `ceph=True` OCI label.
+use a single `linux/amd64` manifest so it can be copied without changing its
+registry digest. A tag is resolved before any VM is created. The fixture
+verifies the copied digest before bootstrap. For a local archive, set
+`CEPH_ROCK=/path/to/candidate.rock` instead of `CEPH_IMAGE`. The candidate
+must have the `ceph=True` OCI label.
 
 ```bash
 CEPH_IMAGE=ghcr.io/canonical/ceph:tentacle-edge uvx --with tox-uv tox -e cephadm-smoke

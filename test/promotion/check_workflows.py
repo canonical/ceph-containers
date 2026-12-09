@@ -45,6 +45,16 @@ class ReleaseWorkflowTests(unittest.TestCase):
         stage = jobs["release_to_registry"]
         self.assertEqual(stage["outputs"]["digest"],
                          "${{ steps.revision.outputs.digest }}")
+        self.assertEqual(stage["outputs"]["revision"],
+                         "${{ steps.revision.outputs.tag }}")
+        qualify = next(item for item in stage["steps"]
+                       if item.get("id") == "revision")
+        self.assertNotIn("continue-on-error", qualify)
+        self.assertEqual(qualify["env"]["REPO"], "ghcr.io/canonical/ceph")
+        self.assertEqual(qualify["run"].strip().splitlines()[-1],
+                         'bash scripts/qualify-tentacle-edge '
+                         '"$REPO" "$revision" "$VERSION"')
+        self.assertNotIn("GITHUB_OUTPUT", qualify["run"])
         self.assertNotIn("--all-tags", str(stage["steps"]))
         admit = step(jobs["admit"],
                      "Prepare inventory release before moving edge")

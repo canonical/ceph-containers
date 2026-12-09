@@ -80,6 +80,7 @@ jobs:
       - name: Add cephadm image label
         run: scripts/add-oci-label ${{ steps.rockcraft.outputs.rock }} ceph True
 
+      - uses: ./.github/actions/setup-crane
       - name: Stage the unique Tentacle revision and smoke-test its registry digest
         id: revision
         shell: bash
@@ -94,20 +95,7 @@ jobs:
           revision=$(bash scripts/tentacle-revision "$VERSION" "$TARGET_ARCH")
           rockcraft.skopeo --insecure-policy copy "oci-archive:$ROCK" "docker-daemon:$REPO:$revision"
           docker push "$REPO:$revision"
-          # The registry manifest, not the local image ID, is the test subject.
-          observed=$(rockcraft.skopeo inspect --raw "docker://$REPO:$revision" | sha256sum)
-          digest=sha256:${observed%% *}
-          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
-          image=$REPO@$digest
-          docker pull "$image"
-          [[ $(docker image inspect --format '{{index .Config.Labels "ceph"}}' "$image") == True ]]
-          installed=$(docker run --rm --entrypoint dpkg-query "$image" -W '-f=${Version}' ceph-common)
-          [[ $(bash scripts/tentacle-version "$installed") == "$VERSION" ]]
-          version=$(docker run --rm --entrypoint ceph "$image" --version)
-          [[ $version == "ceph version $VERSION "* ]]
-          echo "tag=$revision" >> "$GITHUB_OUTPUT"
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-          echo "Tested \`$REPO:$revision\` at \`$image\` ($version)." >> "$GITHUB_STEP_SUMMARY"
+          bash scripts/qualify-tentacle-edge "$REPO" "$revision" "$VERSION"
 
       - name: Inventory the tested image
         env:

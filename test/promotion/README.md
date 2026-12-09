@@ -1,9 +1,10 @@
 # Tentacle release workflow validation
 
-- `edge.robot` runs the edge admission and tag writer scripts against a real
-  loopback registry. It checks the exact edge aliases and receipt, stale source
-  commits, mismatched revisions, missing or failed inventory, and retry after
-  a split tag update. GitHub release operations are simulated.
+- `edge.robot` exercises the edge smoke and admission scripts against a real
+  loopback registry. It verifies that Docker receives the staged digest and
+  failed smoke emits no admission outputs. It also checks the exact aliases
+  and receipt, stale source commits, missing inventory, and partial-write
+  recovery. Docker and GitHub release operations are simulated.
 - `tentacle.robot` runs the beta resolver and writer against a real loopback
   registry. It checks the exact tested digest and beta aliases, failed smoke,
   no-change, stale runs, partial-write retry, and invalid provenance, platform
@@ -17,8 +18,10 @@
 The [reusable registry test workflow](../../.github/workflows/tentacle_promotion_registry_tests.yaml)
 runs on every canary CI run, before the Tentacle edge build, and before edge
 resolution in each scheduled or manual beta run (including no-change runs).
-It has read-only repository access and uploads its Robot reports. Failed
-checks stop the edge and beta publishers before they can write anything.
+It has read-only repository access and uploads its Robot reports. It also runs
+Cephadm fixture unit tests, including the check that beta smoke rejects a
+mirror with the wrong digest. A failed preflight stops the edge and beta
+publishers before they can write anything.
 
 To run locally with Go, tar and `uv` installed, from the repository root:
 

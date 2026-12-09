@@ -45,8 +45,9 @@ Cephadm gate.
    initial state with both beta aliases absent is allowed.
 2. If both beta aliases already match the digest, record `no-change` without
    provisioning VMs or requesting write access. Otherwise call the reusable
-   smoke with that digest and no package credentials. A failed or cancelled
-   smoke never reaches the writer. A later tick can retry a failed digest;
+   smoke with that digest and no package credentials. The smoke fixture
+   verifies that its local mirror has the same digest before bootstrapping.
+   A failed or cancelled smoke never reaches the writer. A later tick can retry a failed digest;
    there is no failed-attempt cache in this pilot.
 3. The serialized writer rechecks the pinned revision and receipt and compares
    both beta aliases with the initial snapshot. A newer edge can coexist with

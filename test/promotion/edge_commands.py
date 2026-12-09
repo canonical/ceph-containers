@@ -5,9 +5,35 @@ from pathlib import Path
 import sys
 
 
+def fake_docker(root, args):
+    with (root / "docker-calls").open("a") as log:
+        print(json.dumps(args), file=log)
+    action = args[0]
+    if action == "image":
+        action = "inspect"
+    elif action == "run":
+        action = args[3]
+    fault = os.environ["EDGE_TEST_SMOKE_FAULT"]
+    if action == "inspect":
+        print("False" if fault == "label" else "True")
+    elif action == "dpkg-query":
+        print("20.2.3" if fault == "package" else "20.2.4+ds-0ubuntu1")
+    elif action == "ceph":
+        version = "20.2.3" if fault == "version" else "20.2.4"
+        print(f"ceph version {version} (fixture)")
+    elif action != "pull":
+        sys.exit(f"unexpected Docker operation: {action}")
+    # Even plausible output must not be accepted from a failed command.
+    if action == fault:
+        sys.exit(f"injected {action} failure")
+
+
 def main():
     tool, *args = sys.argv[1:]
     root = Path(os.environ["EDGE_FIXTURE_DIR"])
+    if tool == "docker":
+        fake_docker(root, args)
+        return
     if tool == "crane":
         assert args[0] in ("manifest", "tag")
         assert args[1].startswith("127.0.0.1:")
