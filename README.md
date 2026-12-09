@@ -10,9 +10,10 @@ Visit our [Packages](https://github.com/canonical/ceph-containers/pkgs/container
 ### Quincy edge builds
 
 `stable/quincy` builds for `linux/amd64` from Ubuntu 22.04 (Jammy). The edge
-publisher accepts Ceph 17.2.x, including Ubuntu packaging and security revisions,
-and verifies the full installed `ceph-common` version against the build's package
-candidate.
+recipe sets the ROCK version from `ceph-common` installed in the image overlay,
+accepting Ceph 17.2.x with Ubuntu packaging and security revisions. The publisher
+reads that version from the packed ROCK and checks the full package version
+against the digest-pinned image in GHCR.
 
 A publish run first pushes a permanent revision under
 `ghcr.io/canonical/ceph:<version>-amd64-<UTC timestamp>`. It smoke-tests and
@@ -29,7 +30,9 @@ alias read-back or receipt publication failure can leave the qualified revision
 or updated alias in GHCR and the receipt in draft; inspect the registry and
 workflow run before retrying. Quincy edge does not move `quincy`, `latest`,
 other lines' aliases, or legacy version tags. The Cephadm and Rook canaries run
-separately from publication, as does the legacy release workflow.
+separately from publication. The Robot workflow-script tests run in PR CI and
+again before the edge publisher can write to GHCR or GitHub Releases. This
+branch has no separate release or hotfix publisher.
 
 ## Using Ceph ROCKs
 The Ceph ROCK available at the [GH Container Repository](https://github.com/canonical/ceph-containers/pkgs/container/ceph) can be used with popular containerised-ceph deployment tools like:

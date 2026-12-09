@@ -1,5 +1,5 @@
 *** Settings ***
-Documentation    Quincy package selection and digest qualification, using no registry or Docker daemon.
+Documentation    Quincy ROCK version adoption and digest qualification, using no registry or Docker daemon.
 Library          OperatingSystem
 Library          Process
 Suite Setup      Prepare Fake Tools
@@ -24,23 +24,24 @@ Other Ceph Lines And Malformed Debian Versions Cannot Be Selected
         Should Contain    ${result.stderr}    Not a Quincy package version
     END
 
-Apt Selection Ignores Noise And Identical Log Entries
-    Create File    ${BIN}/apt.log    Build Version: 1.7.2\n2026-01-01 :: Version: 17.2.9-0ubuntu0.22.04.2\nVersion: 17.2.9-0ubuntu0.22.04.2\n
-    ${result}=    Run Process    bash    scripts/quincy-select-package    ${BIN}/apt.log
+Version Comes From The Packed Quincy ROCK Label
+    ${result}=    Inspect ROCK    amd64    17.2.9
     Should Be Equal As Integers    ${result.rc}    0    ${result.stderr}
-    Should Be Equal    ${result.stdout}    17.2.9-0ubuntu0.22.04.2
+    Should Be Equal    ${result.stdout}    17.2.9
 
-Rockcraft Prefix Without A Timestamp Is Supported
-    Create File    ${BIN}/apt.log    :: Version: 17.2.9-0ubuntu0.22.04.2\n
-    ${result}=    Run Process    bash    scripts/quincy-select-package    ${BIN}/apt.log
+Packed ROCK Must Advertise A Quincy Version And Amd64
+    FOR    ${arch}    ${version}    IN    amd64    0.1    amd64    18.2.9    arm64    17.2.9
+        ${result}=    Inspect ROCK    ${arch}    ${version}
+        Should Be Equal As Integers    ${result.rc}    1    ${result.stderr}
+        Should Be Empty    ${result.stdout}
+    END
+
+Packed Image Qualification Retains The Full Installed Package Version
+    ${package}=    Set Variable    2:17.2.9+ds1-0ubuntu0.22.04.2~esm1
+    ${result}=    Run Process    bash    scripts/quincy-installed-package    ${IMAGE}
+    ...    env:PATH=${BIN}:%{PATH}    env:IMAGE=${IMAGE}    env:PACKAGE=${package}    env:DEB_ARCH=amd64
     Should Be Equal As Integers    ${result.rc}    0    ${result.stderr}
-    Should Be Equal    ${result.stdout}    17.2.9-0ubuntu0.22.04.2
-
-Apt Selection Rejects Conflicting Release And Security Candidates
-    Create File    ${BIN}/apt.log    Version: 17.2.7-0ubuntu0.22.04.1\nVersion: 17.2.9-0ubuntu0.22.04.2\n
-    ${result}=    Run Process    bash    scripts/quincy-select-package    ${BIN}/apt.log
-    Should Be Equal As Integers    ${result.rc}    1    ${result.stderr}
-    Should Contain    ${result.stderr}    Expected one
+    Should Be Equal    ${result.stdout}    ${package}
 
 Smoke Test Accepts Only The Selected Package On The Pinned Image
     ${result}=    Smoke    17.2.9-0ubuntu0.22.04.2    amd64    linux/amd64    17.2.9
@@ -81,6 +82,7 @@ Prepare Fake Tools
     ...    'pull '*) [ "$2" = "$IMAGE" ];;
     ...    'image inspect') [ "$5" = "$IMAGE" ] && printf '%s\\n' "$OCI_PLATFORM";;
     ...    'run --rm')
+    ...    [ "$3" != --pull=never ] || shift
     ...    [ "$5" = "$IMAGE" ] || exit 2
     ...    case "$4" in
     ...    dpkg-query) printf 'installed\\t%s\\t%s\\n' "$PACKAGE" "$DEB_ARCH";;
@@ -95,11 +97,22 @@ Prepare Fake Tools
     ...    while [ "$#" -gt 0 ] && [ "$1" != -o ]; do shift; done
     ...    printf '{"errors":[{"code":"%s"}]}' "$ERROR" > "$2"
     ...    printf '%s' "$CODE"
+    ${skopeo}=    Catenate    SEPARATOR=\n
+    ...    \#!/bin/sh
+    ...    [ "$*" = 'inspect --config oci-archive:ceph.rock' ] || exit 2
+    ...    printf '{"os":"linux","architecture":"%s","config":{"Labels":{"org.opencontainers.image.version":"%s"}}}' "$ARCH" "$VERSION"
     Create File    ${BIN}/docker    ${docker}
     Create File    ${BIN}/curl    ${curl}
     Create File    ${BIN}/date    \#!/bin/sh\nprintf '20261204T080910123Z\\n'\n
-    ${result}=    Run Process    chmod    +x    ${BIN}/docker    ${BIN}/curl    ${BIN}/date
+    Create File    ${BIN}/rockcraft.skopeo    ${skopeo}
+    ${result}=    Run Process    chmod    +x    ${BIN}/docker    ${BIN}/curl    ${BIN}/date    ${BIN}/rockcraft.skopeo
     Should Be Equal As Integers    ${result.rc}    0    ${result.stderr}
+
+Inspect ROCK
+    [Arguments]    ${arch}    ${version}
+    ${result}=    Run Process    bash    scripts/quincy-rock-version    ceph.rock
+    ...    env:PATH=${BIN}:%{PATH}    env:ARCH=${arch}    env:VERSION=${version}    timeout=5s    on_timeout=kill
+    RETURN    ${result}
 
 Smoke
     [Arguments]    ${pkg}    ${deb_arch}    ${oci_platform}    ${ceph}

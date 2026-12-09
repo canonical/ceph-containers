@@ -11,8 +11,8 @@ if [[ $platform != linux/amd64 ]]; then
     echo "Registry image platform $platform does not match linux/amd64" >&2
     exit 1
 fi
-installed=$(docker run --rm --entrypoint dpkg-query "$image" -W '-f=${db:Status-Status}\t${Version}\t${Architecture}' ceph-common)
-if [[ $installed != "installed"$'\t'"$package"$'\t'"amd64" ]]; then
+installed=$(bash "$(dirname "$0")/quincy-installed-package" "$image")
+if [[ $installed != "$package" ]]; then
     echo "Installed ceph-common ($installed) does not match $package on amd64" >&2
     exit 1
 fi

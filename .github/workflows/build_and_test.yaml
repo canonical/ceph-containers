@@ -17,6 +17,11 @@ defaults:
     shell: bash --noprofile --norc -eo pipefail -x {0}
 
 jobs:
+  quincy-invariants:
+    uses: ./.github/workflows/quincy-invariants.yaml
+    permissions:
+      contents: read
+
   build-rock:
     runs-on: ubuntu-22.04
     steps:
@@ -29,6 +34,10 @@ jobs:
       - name: Prepare Rock
         uses: canonical/craft-actions/rockcraft-pack@main
         id: rockcraft
+      - name: Verify the packed ROCK has its adopted Quincy version
+        env:
+          ROCK: ${{ steps.rockcraft.outputs.rock }}
+        run: bash scripts/quincy-rock-version "$ROCK"
       - uses: actions/upload-artifact@v4
         with:
           name: rock
