@@ -134,6 +134,13 @@ jobs:
         run: |
           ./test/scripts/cephadm_helper.sh runOnHost cephadm0 wait_for_ceph_exporter localhost:5000/canonical/ceph:latest
 
+      - name: Collect Cephadm canary diagnostics
+        if: failure()
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          ./test/scripts/cephadm_helper.sh runOnHost cephadm0 capture_canary_diagnostics localhost:5000/canonical/ceph:latest
+
   RookTest:
     needs: [build-rock, flake8-lint]
     # Minikube action only works on Jammy. 

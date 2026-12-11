@@ -181,6 +181,29 @@ function wait_for_ceph_exporter() {
     echo "Prometheus has scraped OSD metrics from ceph-exporter ($candidate)"
 }
 
+function canary_diagnostic() {
+    echo "=== $* ==="
+    timeout 12s sudo "$@" || echo "Diagnostic failed or timed out (exit $?)" >&2
+}
+
+function capture_canary_diagnostics() {
+    local image="${1:?missing candidate image}"
+    local -a ceph=(cephadm --image "$image" shell -- ceph)
+
+    canary_diagnostic lsblk -o NAME,SIZE,TYPE,FSTYPE,RO,MOUNTPOINTS
+    canary_diagnostic pvs --noheadings -o pv_name,vg_name,pv_size
+    canary_diagnostic free -m
+    canary_diagnostic df -h / /var/lib/docker
+    canary_diagnostic "${ceph[@]}" health detail
+    canary_diagnostic "${ceph[@]}" orch device ls --wide --refresh
+    canary_diagnostic "${ceph[@]}" orch ls
+    canary_diagnostic "${ceph[@]}" orch ps --refresh
+    canary_diagnostic docker ps -a --format '{{.Names}}: {{.Image}} ({{.Status}})'
+    canary_diagnostic journalctl --no-pager -b -n 150 -u 'ceph-*@mgr.*'
+    canary_diagnostic journalctl --no-pager -b -n 100 -u docker.service
+    canary_diagnostic journalctl --no-pager -k -b -n 30 --grep='Out of memory|oom-kill|Killed process|I/O error'
+}
+
 function get_num_objs() {
     local what=${1:?missing}   
     sudo cephadm shell -- ceph status -f json | jq -r ".${what}map | .num_${what}s"
