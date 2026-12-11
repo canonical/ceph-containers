@@ -8,7 +8,7 @@ set -xeEo pipefail
 #  - ceph-common creates the ceph daemon user (uid/gid 64045) that
 #    cephadm bootstrap chowns its runtime dirs to
 # Tracked via https://bugs.launchpad.net/ubuntu/+source/ceph/+bug/2150665.
-PACKAGES="cephadm openssh-server jq python3-ceph-common ceph-common"
+PACKAGES="cephadm openssh-server jq curl python3-ceph-common ceph-common"
 
 function prep_docker() {
     # Run a local registry.
@@ -98,7 +98,7 @@ function bootstrap() {
     local ip="${2:?missing}"
     # Run cephadm bootstrap in a subshell so we can capture diagnostics on
     # failure without losing the original non-zero exit code.
-    sudo cephadm --image "$image" bootstrap --mon-ip "$ip" --single-host-defaults --skip-dashboard --skip-monitoring-stack || {
+    sudo cephadm --image "$image" bootstrap --mon-ip "$ip" --single-host-defaults --skip-dashboard || {
         rc=$?
         echo "cephadm bootstrap failed with exit code $rc; capturing diagnostics" >&2
         capture_bootstrap_diagnostics || true
@@ -146,6 +146,39 @@ function deploy_cephadm() {
 
 function deploy_osd() {
   sudo cephadm shell -- ceph orch apply osd --all-available-devices
+}
+
+function ceph_exporter_ready() {
+    local candidate="${1:?missing candidate digest}"
+    local prometheus="${2:?missing Prometheus URL}"
+    timeout 20s sudo cephadm shell -- ceph orch ps --daemon_type ceph-exporter --refresh --format json |
+        jq -e --arg candidate "$candidate" 'any(.[]; .status_desc == "running" and
+            ((.container_image_digests // []) | index($candidate) != null))' >/dev/null || return 1
+
+    # This exporter metric reports successful admin-socket pings. Query
+    # Prometheus rather than the endpoint itself to prove scraping works.
+    curl --fail --silent --show-error --max-time 10 --get \
+        --data-urlencode 'query=ceph_daemon_socket_up{ceph_daemon=~"(ceph-)?osd[.].+"} == 1' \
+        "$prometheus/api/v1/query" |
+        jq -e '.status == "success" and (.data.result | length > 0)' >/dev/null
+}
+
+function wait_for_ceph_exporter() {
+    local image="${1:?missing candidate image}"
+    local candidate ip
+    candidate=$(sudo docker image inspect --format '{{json .RepoDigests}}' "$image" |
+        jq -er --arg prefix "${image%:*}@sha256:" '[.[] | select(startswith($prefix))][0]')
+    ip=$(get_ip)
+    local deadline=$((SECONDS + 300))
+    until ceph_exporter_ready "$candidate" "http://$ip:9095"; do
+        if (( SECONDS >= deadline )); then
+            echo "Timed out waiting for ceph-exporter from $candidate and an OSD metric in Prometheus" >&2
+            timeout 20s sudo cephadm shell -- ceph orch ps --refresh || true
+            return 1
+        fi
+        sleep 10
+    done
+    echo "Prometheus has scraped OSD metrics from ceph-exporter ($candidate)"
 }
 
 function get_num_objs() {
