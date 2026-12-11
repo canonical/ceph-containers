@@ -6,6 +6,11 @@ package=${2:?expected the selected ceph-common package}
 [[ $image =~ ^ghcr\.io/canonical/ceph@sha256:[0-9a-f]{64}$ ]]
 version=$(bash "$(dirname "$0")/quincy-version" "$package")
 docker pull "$image" >&2
+label=$(docker image inspect --format '{{index .Config.Labels "ceph"}}' "$image")
+if [[ $label != True ]]; then
+    echo "Expected ceph=True on $image" >&2
+    exit 1
+fi
 platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")
 if [[ $platform != linux/amd64 ]]; then
     echo "Registry image platform $platform does not match linux/amd64" >&2

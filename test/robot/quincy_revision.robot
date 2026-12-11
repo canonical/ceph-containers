@@ -59,6 +59,13 @@ Smoke Test Rejects Different Package Revisions Or Architectures
         Should Contain    ${result.stderr}    does not match
     END
 
+Smoke Test Rejects Missing Or Incorrect Ceph Image Labels
+    FOR    ${label}    IN    ${EMPTY}    false    true
+        ${result}=    Smoke    17.2.9-0ubuntu0.22.04.2    amd64    linux/amd64    17.2.9    ${label}
+        Should Be Equal As Integers    ${result.rc}    1    ${result.stderr}
+        Should Contain    ${result.stderr}    Expected ceph=True
+    END
+
 Unused Timestamp Allocates A Unique Revision
     ${result}=    Probe    404    MANIFEST_UNKNOWN
     Should Be Equal As Integers    ${result.rc}    0    ${result.stderr}
@@ -80,7 +87,13 @@ Prepare Fake Tools
     ...    \#!/bin/sh
     ...    case "$1 $2" in
     ...    'pull '*) [ "$2" = "$IMAGE" ];;
-    ...    'image inspect') [ "$5" = "$IMAGE" ] && printf '%s\\n' "$OCI_PLATFORM";;
+    ...    'image inspect')
+    ...    [ "$5" = "$IMAGE" ] || exit 2
+    ...    case "$4" in
+    ...    '{{.Os}}/{{.Architecture}}') printf '%s\\n' "$OCI_PLATFORM";;
+    ...    '{{index .Config.Labels "ceph"}}') printf '%s\\n' "$CEPH_LABEL";;
+    ...    *) exit 2;;
+    ...    esac;;
     ...    'run --rm')
     ...    [ "$3" != --pull=never ] || shift
     ...    [ "$5" = "$IMAGE" ] || exit 2
@@ -115,10 +128,11 @@ Inspect ROCK
     RETURN    ${result}
 
 Smoke
-    [Arguments]    ${pkg}    ${deb_arch}    ${oci_platform}    ${ceph}
+    [Arguments]    ${pkg}    ${deb_arch}    ${oci_platform}    ${ceph}    ${label}=True
     ${result}=    Run Process    bash    scripts/quincy-smoke    ${IMAGE}    17.2.9-0ubuntu0.22.04.2
     ...    env:PATH=${BIN}:%{PATH}    env:IMAGE=${IMAGE}    env:PACKAGE=${pkg}    env:DEB_ARCH=${deb_arch}
-    ...    env:OCI_PLATFORM=${oci_platform}    env:CEPH=${ceph}    timeout=5s    on_timeout=kill
+    ...    env:OCI_PLATFORM=${oci_platform}    env:CEPH=${ceph}    env:CEPH_LABEL=${label}
+    ...    timeout=5s    on_timeout=kill
     RETURN    ${result}
 
 Probe
