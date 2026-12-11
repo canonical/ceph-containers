@@ -18,7 +18,10 @@ before installing Rockcraft. The fixture launches three guests with 2 vCPUs,
 6 GiB RAM, a 15 GiB root disk and one 8 GiB data disk each. For published
 images, it picks Jammy for Quincy, Noble for Squid and Resolute for Tentacle
 from the image version metadata, so the guests install the matching Cephadm
-series. The local ROCK path still uses Resolute.
+series. The local ROCK path still uses Resolute. After enrolling the hosts,
+the fixture waits for Cephadm to observe a running crash daemon on each host
+before applying monitor and manager placement. Host registration alone does
+not guarantee the scheduler has refreshed the host.
 The disposable cluster uses an eight-PG default and disables PG autoscaling to
 keep pools small between scenarios. The monitor's PG safety limit is unchanged.
 

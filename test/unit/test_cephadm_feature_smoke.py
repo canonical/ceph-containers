@@ -278,6 +278,52 @@ class SmokeTests(unittest.TestCase):
         with self.assertRaisesRegex(TimeoutError, "never ready"):
             smoke.wait_for("never ready", lambda: False, timeout=0)
 
+    def test_core_placement_waits_for_observed_daemons_on_each_host(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cluster = smoke.Cluster(None, Path(tmp))
+            cluster.image = "registry.example/ceph@sha256:" + "a" * 64
+            cluster.ceph = mock.Mock()
+            rows = [{"hostname": host, "status_desc": "running",
+                     "container_image_digests": [cluster.image]}
+                    for host in cluster.nodes]
+            pending = dict(rows[2], status_desc="starting")
+            for series in ("quincy", "squid", "tentacle"):
+                with self.subTest(series=series):
+                    cluster.series = series
+                    cluster.ceph.reset_mock()
+                    responses = iter((rows[:2], rows[:2] + [rows[1]],
+                                      rows[:2] + [pending], rows))
+
+                    def daemons(*args):
+                        cluster.ceph.assert_not_called()
+                        self.assertEqual(args, ("orch", "ps", "--daemon_type",
+                                                "crash", "--refresh"))
+                        return next(responses)
+
+                    cluster.ceph_json = mock.Mock(side_effect=daemons)
+                    place = getattr(cluster, "place_core_daemons", None)
+                    self.assertIsNotNone(place, "placement gate is missing")
+                    with mock.patch.object(smoke.time, "sleep"):
+                        place()
+                    self.assertEqual(cluster.ceph_json.call_count, 4)
+                    self.assertEqual(cluster.ceph.call_args_list, [
+                        mock.call("orch", "apply", "mon", "--placement",
+                                  "3 " + " ".join(cluster.nodes)),
+                        mock.call("orch", "apply", "mgr", "--placement",
+                                  "2 " + " ".join(cluster.nodes[:2])),
+                    ])
+
+    def test_missing_daemon_times_out_without_placing_core_services(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cluster = smoke.Cluster(None, Path(tmp))
+            cluster.ceph = mock.Mock()
+            cluster.ceph_json = mock.Mock(return_value=[])
+            with mock.patch.object(smoke.time, "monotonic",
+                                   side_effect=[0, 361]):
+                with self.assertRaisesRegex(TimeoutError, cluster.nodes[2]):
+                    cluster.place_core_daemons()
+            cluster.ceph.assert_not_called()
+
     def test_candidate_uses_supported_ceph_image_setting(self):
         with tempfile.TemporaryDirectory() as tmp:
             cluster = smoke.Cluster(Path("candidate.rock"), Path(tmp))

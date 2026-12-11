@@ -246,6 +246,27 @@ class Cluster:
         # they use the same container_image option as core and mirror daemons.
         self.ceph("config", "set", "global", "container_image", self.image)
 
+    def place_core_daemons(self):
+        # A registered host is not necessarily schedulable yet. Observe
+        # the default crash daemon on each host before naming it in a spec.
+        hosts = set(self.nodes)
+
+        def refreshed():
+            rows = self.ceph_json("orch", "ps", "--daemon_type", "crash",
+                                  "--refresh")
+            pending = hosts - {row.get("hostname") for row in rows}
+            if pending:
+                raise RuntimeError("No crash daemon observed on: " +
+                                   ", ".join(sorted(pending)))
+            return daemons_ready(rows, len(hosts), self.image)
+
+        with self.cmd.activity("Waiting for Cephadm to refresh every host"):
+            wait_for("running crash daemons on all fixture hosts", refreshed)
+        self.ceph("orch", "apply", "mon", "--placement",
+                  "3 " + " ".join(self.nodes))
+        self.ceph("orch", "apply", "mgr", "--placement",
+                  "2 " + " ".join(self.nodes[:2]))
+
     def service_ready(self, name, count=1):
         wait_for(name, lambda: daemons_ready(self.ceph_json(
             "orch", "ps", "--service_name", name, "--refresh"),
@@ -397,10 +418,7 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
                       "cat >> /root/.ssh/authorized_keys; "
                       "chmod 600 /root/.ssh/authorized_keys", input=public_key)
             self.ceph("orch", "host", "add", name, self.ips[name])
-        self.ceph("orch", "apply", "mon", "--placement",
-                  "3 " + " ".join(self.nodes))
-        self.ceph("orch", "apply", "mgr", "--placement",
-                  "2 " + " ".join(self.nodes[:2]))
+        self.place_core_daemons()
         # Fixed small-cache budget: these are functional, not throughput tests.
         self.ceph("config", "set", "osd", "osd_memory_target_autotune",
                   "false")
