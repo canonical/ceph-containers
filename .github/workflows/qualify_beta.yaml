@@ -1,19 +1,33 @@
-name: Rehearse Tentacle beta qualification
+name: Rehearse Ceph Beta qualification
+run-name: Qualify ${{ inputs.line }} Edge for Beta
 
 on:
   workflow_dispatch:
+    inputs:
+      line:
+        description: Ceph release line
+        type: choice
+        required: true
+        default: tentacle
+        options: [tentacle, squid, quincy]
 
 permissions:
   contents: read
 
 jobs:
   resolve:
+    if: github.repository == 'canonical/ceph-containers' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       actions: read
       contents: read
     outputs:
+      line: ${{ steps.pin.outputs.line }}
+      rook: ${{ steps.pin.outputs.rook }}
+      kubernetes: ${{ steps.pin.outputs.kubernetes }}
+      edge_attempt: ${{ steps.pin.outputs.edge_attempt }}
+      previous: ${{ steps.pin.outputs.previous }}
       image: ${{ steps.pin.outputs.image }}
       digest: ${{ steps.pin.outputs.digest }}
       revision: ${{ steps.pin.outputs.revision }}
@@ -29,7 +43,8 @@ jobs:
         id: pin
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/promote-tentacle-beta resolve
+          LINE: ${{ inputs.line }}
+        run: python3 scripts/ceph_release.py "$LINE"
 
   # Rehearse both clients even when the resolver reports beta already matches.
   cephadm:
@@ -42,6 +57,7 @@ jobs:
     needs: resolve
     uses: ./.github/workflows/rook_image_smoke.yaml
     with:
+      line: ${{ needs.resolve.outputs.line }}
       image: ${{ needs.resolve.outputs.image }}
 
   evidence:
@@ -62,12 +78,12 @@ jobs:
             --arg resolve "$RESOLVE" --arg cephadm "$CEPHADM" --arg rook "$ROOK" \
             '{subject: $subject, run: $run, workflow_sha: $sha,
               results: {resolve: $resolve, cephadm: $cephadm, rook: $rook}}' > qualification.json
-          jq -r '"### Tentacle beta rehearsal\n\n\(.subject.image // "No admitted image")\n\n" +
+          jq -r '"### \(.subject.line) Beta rehearsal\n\n\(.subject.image // "No admitted image")\n\n" +
                  "Resolution: \(.results.resolve) · Cephadm: \(.results.cephadm) · Rook: \(.results.rook)"' \
             qualification.json >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: tentacle-beta-qualification-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ inputs.line }}-beta-qualification-${{ github.run_id }}-${{ github.run_attempt }}
           path: qualification.json
           if-no-files-found: error
       - name: Require successful resolution and both smoke results

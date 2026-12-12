@@ -118,8 +118,14 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(suite["permissions"], {"contents": "read"})
 
     def test_manual_rehearsal_records_both_smokes_on_one_admission(self):
-        rehearsal = load("qualify_tentacle_beta.yaml")
-        self.assertEqual(rehearsal["on"], {"workflow_dispatch": ""})
+        rehearsal = load("qualify_beta.yaml")
+        self.assertEqual(set(rehearsal["on"]), {"workflow_dispatch"})
+        inputs = rehearsal["on"]["workflow_dispatch"]["inputs"]
+        self.assertEqual(set(inputs), {"line"})
+        self.assertEqual(inputs["line"]["options"],
+                         ["tentacle", "squid", "quincy"])
+        self.assertIn("github.ref == 'refs/heads/main'",
+                      rehearsal["jobs"]["resolve"]["if"])
         jobs = rehearsal["jobs"]
         self.assertEqual(set(jobs), {"resolve", "cephadm", "rook", "evidence"})
         self.assertEqual(rehearsal["permissions"], {"contents": "read"})
@@ -129,7 +135,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
         pin = next(step for step in jobs["resolve"]["steps"]
                    if step.get("id") == "pin")
         self.assertEqual(pin["run"],
-                         "python3 scripts/promote-tentacle-beta resolve")
+                         'python3 scripts/ceph_release.py "$LINE"')
+        self.assertEqual(pin["env"]["LINE"], "${{ inputs.line }}")
         self.assertEqual(jobs["resolve"]["outputs"]["image"],
                          "${{ steps.pin.outputs.image }}")
         for job, workflow in (("cephadm", "cephadm_feature_smoke.yaml"),
@@ -137,8 +144,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
             self.assertEqual(jobs[job]["needs"], "resolve")
             self.assertEqual(jobs[job]["uses"],
                              f"./.github/workflows/{workflow}")
-            self.assertEqual(jobs[job]["with"],
-                             {"image": "${{ needs.resolve.outputs.image }}"})
+            expected = {"image": "${{ needs.resolve.outputs.image }}"}
+            if job == "rook":
+                expected["line"] = "${{ needs.resolve.outputs.line }}"
+            self.assertEqual(jobs[job]["with"], expected)
             self.assertNotIn("if", jobs[job])  # Also runs on no-change.
             self.assertEqual(load(workflow)["permissions"],
                              {"contents": "read"})

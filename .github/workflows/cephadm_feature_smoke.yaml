@@ -26,7 +26,9 @@ jobs:
     runs-on: self-hosted-linux-amd64-noble-large
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
       - name: Check fixture helpers
         run: python3 -m unittest discover -s test/unit -v
       - name: Install uv
@@ -45,6 +47,17 @@ jobs:
           CEPH_IMAGE: ${{ inputs.image }}
           CEPH_LOG_DIR: ${{ runner.temp }}/cephadm-feature-logs
         run: uvx --with tox-uv tox -e cephadm-smoke
+      - name: Check the source and mirror against the requested digest
+        if: contains(inputs.image, '@sha256:')
+        env:
+          CEPH_IMAGE: ${{ inputs.image }}
+        run: |
+          evidence="$RUNNER_TEMP/cephadm-feature-logs"
+          test -s "$evidence/output.xml"
+          jq -e --arg image "$CEPH_IMAGE" '
+            .requested_image == $image and .source_image == $image and
+            .manifest_digest == ($image | split("@")[1]) and .platform == "linux/amd64"
+          ' "$evidence/candidate.json"
       - name: Upload feature diagnostics
         if: always()
         uses: actions/upload-artifact@v4

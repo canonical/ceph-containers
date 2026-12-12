@@ -48,6 +48,12 @@ on `main`. Publishing from existing stable branches is unchanged until those
 branches are backported. The Tentacle edge publisher never moves beta, stable
 or `latest`.
 
+### Beta qualification
+
+[Run the shared read-only workflow](docs/publishing-and-promotion.md#read-only-beta-qualification-on-main)
+from `main` for Tentacle, Squid or Quincy. It verifies the release's published
+Edge manifest and tests that digest with both Cephadm and Rook.
+
 ### Tentacle beta (amd64 pilot)
 
 The [beta promotion workflow](.github/workflows/promote_tentacle_beta.yaml) samples

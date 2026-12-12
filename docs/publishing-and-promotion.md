@@ -1,4 +1,4 @@
-# Tentacle publishing and promotion
+# Ceph publishing and promotion
 
 ## Publishing on `main`
 
@@ -86,18 +86,35 @@ Before enabling the pilot on `main`, confirm the expected existing tag state
 and the repository's GHCR Actions access. After the first authorized run,
 compare both public beta digests with the recorded smoke subject.
 
-## Manual Tentacle beta qualification rehearsal
+## Read-only Beta qualification on `main`
 
-From `main`, dispatch **Rehearse Tentacle beta qualification** with no inputs.
-It uses the production resolver to verify the edge inventory receipt, source
-run, revision and platform. It passes the resulting manifest reference to the
+Select one line in **Rehearse Ceph Beta qualification**. The release policy
+in [ceph_release.py](../scripts/ceph_release.py) selects the expected producer,
+registry aliases, version and client pair. All test code runs from `main`.
+The release branch supplies the Edge image and inventory receipt.
+
+| Line | Edge publisher | Ceph version | Cephadm guest | Rook | Kubernetes |
+| --- | --- | --- | --- | --- | --- |
+| tentacle | `main` | 20.2.1+ in 20.2 | Ubuntu 26.04 | v1.20.11 | v1.35.0 |
+| squid | `stable/squid` | 19.2.3 | Ubuntu 24.04 | v1.19.11 | v1.35.0 |
+| quincy | `stable/quincy` | 17.2.x | Ubuntu 22.04 | v1.12.8 | v1.28.15 |
+
+The Quincy pair exercises historical compatibility. Upstream maintenance
+has ended for this pairing. Its publisher uses a single Edge alias and an
+attempt-specific receipt. The resolver compares the release inventory with
+the original attempt's artifact and package version. Missing or expired
+evidence fails qualification. The Jammy iSCSI guest installs the generic
+HWE kernel and restarts if its KVM kernel lacks `target_core_user`.
+
+The resolver verifies the Edge receipt, source run, revision and platform. It passes the resulting manifest reference to the
 three-node Cephadm smoke and Rook smoke in parallel, including when beta already
 matches edge. Both jobs have read-only repository access. The workflow uploads
 Actions artifacts and has no registry writer.
 
 ```sh
 repo=canonical/ceph-containers
-gh workflow run qualify_tentacle_beta.yaml --repo "$repo" --ref main
+line=tentacle  # or squid or quincy
+gh workflow run qualify_beta.yaml --repo "$repo" --ref main -f line="$line"
 ```
 
 Set `run_id` to the numeric ID in the returned run URL. Watch the jobs and
@@ -107,7 +124,7 @@ download the evidence for that attempt, including after a smoke failure.
 gh run watch "$run_id" --repo "$repo" --exit-status
 attempt=$(gh run view "$run_id" --repo "$repo" --json attempt --jq .attempt)
 gh run download "$run_id" --repo "$repo" \
-    --name "tentacle-beta-qualification-$run_id-$attempt" --dir "qualification-$run_id-$attempt"
+    --name "$line-beta-qualification-$run_id-$attempt" --dir "qualification-$run_id-$attempt"
 jq '{subject,results,run}' "qualification-$run_id-$attempt/qualification.json"
 ```
 
@@ -118,7 +135,7 @@ edge run and rehearsal attempt. All three results (`resolve`, `cephadm` and
 versions. Artifacts follow the repository's Actions retention settings. A new
 dispatch samples edge again.
 
-The Rook smoke uses v1.20.11 with the canary's Kubernetes v1.35.0 on an amd64
+The Tentacle Rook smoke uses v1.20.11 with the canary's Kubernetes v1.35.0 on an amd64
 Jammy runner. The Rook 1.20 series supports Kubernetes v1.31–v1.37 and Tentacle
 v20.2.1 or newer. Canonical qualifies its own rock with this version pairing.
 [Upstream support matrix](https://rook.io/docs/rook/latest-release/Getting-Started/maintenance-and-support/#supported-versions)
@@ -134,9 +151,11 @@ object through the toolbox.
 
 Additional lines and architectures need their own admitted revisions and
 qualification policy. A multi-platform beta alias should point to an index
-only after all required platform manifests qualify. Candidate can add an
-upgrade with persisted I/O from a recorded supported stable baseline; stable
-can add soak, fault recovery and protected approval. None of these may infer
+only after all required platform manifests qualify. Candidate soaks the pinned
+Beta image. It also tests a same-series upgrade and persisted I/O when
+a supported Stable baseline exists. With no baseline, record the upgrade
+as skipped and require the full soak. Reserve cross-series upgrades such
+as Squid to Tentacle for final release testing. None of these may infer
 qualification from a PR canary's separate build or change `latest` without a
 separate explicit release decision. Before expanding, add durable admission
 ordering, evidence and withdrawal records, coordinated writer ownership, and

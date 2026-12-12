@@ -1,6 +1,7 @@
 """Substitute the GitHub API, not the registry or the promotion logic."""
 from pathlib import Path
 import runpy
+import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import unquote
@@ -15,6 +16,7 @@ class BetaFixture:
     @keyword
     def configure_beta_fixture(self, repo):
         root = Path(__file__).resolve().parents[2]
+        sys.path.insert(0, str(root / "scripts"))
         path = root / "scripts/promote-tentacle-beta"
         assert path.is_file(), "Production beta helper is missing"
         self.beta = SimpleNamespace(**runpy.run_path(str(path)))
@@ -42,6 +44,7 @@ class BetaFixture:
         }
         self.refs[tag] = {"object": {"type": "commit", "sha": source}}
         self.receipts.insert(0, {
+            "target_commitish": source,
             "tag_name": tag, "draft": False, "prerelease": True,
             "published_at": f"2026-12-04T{int(run):02}:00:00Z",
             "author": {"login": "github-actions[bot]"},
@@ -63,6 +66,9 @@ class BetaFixture:
             return next(r for r in self.receipts if r["tag_name"] == tag)
         if path.startswith("git/ref/tags/"):
             return self.refs[path.removeprefix("git/ref/tags/")]
+        if path.endswith("/jobs?per_page=100") and paginate:
+            return [{"jobs": [{"name": "publish_receipt",
+                               "conclusion": "success"}]}]
         if path.startswith("actions/runs/"):
             return self.runs[path.removeprefix("actions/runs/")]
         raise AssertionError(f"Unexpected GitHub API call: {path}")

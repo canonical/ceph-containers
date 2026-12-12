@@ -32,6 +32,20 @@ class RookImageTests(unittest.TestCase):
                 crane.assert_called_once_with(
                     ["crane", "manifest", image], timeout=60)
 
+    def test_legacy_versions_are_bound_to_their_release(self):
+        raw = b'{"mediaType":"application/vnd.oci.image.manifest.v1+json"}'
+        for line, version in [("squid", "19.2.3"), ("quincy", "17.2.9")]:
+            config = {"os": "linux", "architecture": "amd64", "config": {
+                "Labels": {"org.opencontainers.image.version": version,
+                           "ceph": "True"}}}
+            with self.subTest(line=line), patch(
+                    "subprocess.check_output",
+                    side_effect=[raw, json.dumps(config)] * 2):
+                image = manifest_ref(raw)
+                self.assertEqual(rook_smoke.check_image(image, line), version)
+                with self.assertRaises(ValueError):
+                    rook_smoke.check_image(image, "tentacle")
+
     def test_checks_platform_and_supported_ceph_version(self):
         raw = b'{"mediaType":"application/vnd.oci.image.manifest.v1+json"}'
         image = manifest_ref(raw)

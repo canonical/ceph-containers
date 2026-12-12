@@ -3,6 +3,10 @@ name: Rook pinned image smoke
 on:
   workflow_call:
     inputs:
+      line:
+        description: Approved Ceph release line
+        required: true
+        type: string
       image:
         description: Canonical GHCR linux/amd64 Ceph manifest pinned by sha256
         required: true
@@ -21,21 +25,23 @@ jobs:
     timeout-minutes: 45
     env:
       CEPH_IMAGE: ${{ inputs.image }}
-      ROOK_VERSION: v1.20.11
+      LINE: ${{ inputs.line }}
+      ROOK_VERSION: unresolved
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-crane
-      - name: Verify manifest, platform and supported Tentacle version
+      - name: Verify manifest, platform and release version
         run: |
           mkdir -p "$RUNNER_TEMP/rook-smoke"
-          python3 test/scripts/rook_smoke.py image "$CEPH_IMAGE" > "$RUNNER_TEMP/rook-smoke/version"
+          python3 test/scripts/rook_smoke.py image "$CEPH_IMAGE" "$LINE" > "$RUNNER_TEMP/rook-smoke/version"
 
       - uses: ./.github/workflows/canary-test-config
         with:
           github-token: ${{ github.token }}
           rook-version: ${{ env.ROOK_VERSION }}
+          kubernetes-version: ${{ env.KUBERNETES_VERSION }}
       - name: Deploy a single-node cluster with two disposable OSDs
         run: |
           devices=()
@@ -48,8 +54,16 @@ jobs:
           export ALLOW_LOOP_DEVICES=true
           export ROOK_CEPH_DEVICES="${devices[0]},${devices[1]}"
           examples=rook/deploy/examples
-          rook/tests/scripts/github-action-helper.sh create_cluster_prerequisites
-          kubectl wait --for=condition=Established crd/drivers.csi.ceph.io crd/operatorconfigs.csi.ceph.io --timeout=1m
+          if [[ "$LINE" == quincy ]]; then
+            (cd rook && tests/scripts/github-action-helper.sh create_cluster_prerequisites)
+            kubectl wait --for=condition=Established crd/cephclusters.ceph.rook.io crd/cephblockpools.ceph.rook.io --timeout=1m
+          else
+            rook/tests/scripts/github-action-helper.sh create_cluster_prerequisites
+            if [[ "$LINE" == squid ]]; then
+              kubectl create -f "$examples/csi-operator.yaml"
+            fi
+            kubectl wait --for=condition=Established crd/drivers.csi.ceph.io crd/operatorconfigs.csi.ceph.io --timeout=1m
+          fi
           sed -i -e 's/useAllDevices: true/useAllDevices: false/' \
                  -e 's/allowUnsupported: true/allowUnsupported: false/' "$examples/cluster-test.yaml"
           scripts/deploy-helper.sh deploy_operator_with_custom_image "$examples/operator.yaml" "docker.io/rook/ceph:$ROOK_VERSION"
@@ -60,7 +74,11 @@ jobs:
       - name: Wait for Ceph and verify the running images
         run: |
           evidence="$RUNNER_TEMP/rook-smoke"
-          rook/tests/scripts/github-action-helper.sh wait_for_prepare_pod 2
+          if [[ "$LINE" == quincy ]]; then
+            (cd rook && tests/scripts/github-action-helper.sh wait_for_prepare_pod)
+          else
+            rook/tests/scripts/github-action-helper.sh wait_for_prepare_pod 2
+          fi
           k=(kubectl -n rook-ceph)
           "${k[@]}" wait --for=condition=Ready cephcluster/my-cluster --timeout=10m
           "${k[@]}" wait --for=jsonpath='{.status.phase}'=Ready cephblockpool/replicapool --timeout=5m
