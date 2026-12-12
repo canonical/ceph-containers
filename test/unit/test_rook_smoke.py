@@ -1,0 +1,107 @@
+import hashlib
+import json
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import rook_smoke  # noqa: E402
+
+
+def manifest_ref(raw):
+    return "ghcr.io/canonical/ceph@sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+class RookImageTests(unittest.TestCase):
+    def test_only_accepts_canonical_digest_references(self):
+        image = manifest_ref(b"example")
+        for invalid in ("ghcr.io/canonical/ceph:squid-edge",
+                        image.replace("canonical", "other"), image[:-1],
+                        image.replace("@", ":squid-edge@"), image + "\n"):
+            with self.subTest(image=invalid), self.assertRaises(ValueError):
+                rook_smoke.check_image(invalid)
+
+    def test_checks_single_manifest_bytes_before_config_lookup(self):
+        index = b'{"mediaType":"application/vnd.oci.image.index.v1+json"}'
+        oci = b'{"mediaType":"application/vnd.oci.image.manifest.v1+json"}'
+        for raw, image in ((index, manifest_ref(index)),
+                           (oci, manifest_ref(b"other"))):
+            with self.subTest(image=image), patch(
+                    "subprocess.check_output", return_value=raw) as crane:
+                with self.assertRaises(ValueError):
+                    rook_smoke.check_image(image)
+                crane.assert_called_once_with(
+                    ["crane", "manifest", image], timeout=60)
+
+    def test_checks_platform_and_supported_ceph_version(self):
+        raw = b'{"mediaType":"application/vnd.oci.image.manifest.v1+json"}'
+        image = manifest_ref(raw)
+        for os, arch, version, ceph, valid in [
+                ("linux", "amd64", "19.2.3", "True", True),
+                ("linux", "amd64", "19.2.4", "True", False),
+                ("linux", "amd64", "20.2.1", "True", False),
+                ("linux", "amd64", "19.2.3-rc1", "True", False),
+                ("linux", "arm64", "19.2.3", "True", False),
+                ("windows", "amd64", "19.2.3", "True", False),
+                ("linux", "amd64", "19.2.3", "False", False)]:
+            config = {"os": os, "architecture": arch, "config": {
+                "Labels": {"org.opencontainers.image.version": version,
+                           "ceph": ceph}}}
+            with self.subTest(config=config), patch(
+                    "subprocess.check_output",
+                    side_effect=[raw, json.dumps(config)]) as crane:
+                if valid:
+                    self.assertEqual(rook_smoke.check_image(image), version)
+                else:
+                    with self.assertRaises(ValueError):
+                        rook_smoke.check_image(image)
+                crane.assert_called_with(["crane", "config", image],
+                                         timeout=60)
+
+
+class RookWorkloadTests(unittest.TestCase):
+    def setUp(self):
+        self.image = manifest_ref(b"example")
+        self.pods = {"items": []}
+        for index, app in enumerate([*rook_smoke.CONTAINERS, "rook-ceph-osd"]):
+            container = rook_smoke.CONTAINERS[app]
+            status = {"name": container, "state": {"running": {}},
+                      "ready": True, "imageID": self.image}
+            self.pods["items"].append({
+                "metadata": {"name": f"{app}-{index}", "labels": {"app": app}},
+                "spec": {"containers": [{"name": container,
+                                         "image": self.image}]},
+                "status": {"containerStatuses": [status]},
+            })
+
+    def test_records_pod_and_running_digest_for_each_role(self):
+        pod = self.pods["items"][0]
+        image_id = "docker-pullable://" + self.image
+        pod["status"]["containerStatuses"][0]["imageID"] = image_id
+        results = rook_smoke.check_pods(self.image, self.pods)
+        self.assertEqual(len(results), 5)
+        self.assertEqual(results[0]["imageID"], image_id)
+        self.assertEqual(results[0]["pod"], pod["metadata"]["name"])
+
+    def test_rejects_wrong_running_image_even_if_pod_requests_pin(self):
+        status = self.pods["items"][-1]["status"]["containerStatuses"][0]
+        for wrong in ("", manifest_ref(b"other"), self.image.split("@")[1]):
+            status["imageID"] = wrong
+            with self.subTest(image_id=wrong), self.assertRaises(ValueError):
+                rook_smoke.check_pods(self.image, self.pods)
+
+    def test_rejects_tag_even_if_it_currently_matches_the_pin(self):
+        spec = self.pods["items"][1]["spec"]["containers"][0]
+        spec["image"] = "ghcr.io/canonical/ceph:squid-edge"
+        with self.assertRaises(ValueError):
+            rook_smoke.check_pods(self.image, self.pods)
+
+    def test_missing_or_unready_osd_cannot_pass(self):
+        osd = self.pods["items"][-1]
+        osd["status"]["containerStatuses"][0]["ready"] = False
+        with self.assertRaises(ValueError):
+            rook_smoke.check_pods(self.image, self.pods)
+        self.pods["items"].pop()
+        with self.assertRaises(ValueError):
+            rook_smoke.check_pods(self.image, self.pods)

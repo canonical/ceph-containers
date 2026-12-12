@@ -1,0 +1,76 @@
+name: Rehearse Squid beta qualification
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      image: ${{ steps.pin.outputs.image }}
+      digest: ${{ steps.pin.outputs.digest }}
+      revision: ${{ steps.pin.outputs.revision }}
+      source: ${{ steps.pin.outputs.source }}
+      edge_run: ${{ steps.pin.outputs.edge_run }}
+      receipt: ${{ steps.pin.outputs.receipt }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-crane
+      - name: Verify the public edge admission and pin its manifest
+        id: pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 test/scripts/squid_edge.py
+
+  cephadm:
+    needs: resolve
+    uses: ./.github/workflows/cephadm_feature_smoke.yaml
+    with:
+      image: ${{ needs.resolve.outputs.image }}
+
+  rook:
+    needs: resolve
+    uses: ./.github/workflows/rook_image_smoke.yaml
+    with:
+      image: ${{ needs.resolve.outputs.image }}
+
+  evidence:
+    needs: [resolve, cephadm, rook]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Record the subject and both job results
+        env:
+          SUBJECT: ${{ toJSON(needs.resolve.outputs) }}
+          RESOLVE: ${{ needs.resolve.result }}
+          CEPHADM: ${{ needs.cephadm.result }}
+          ROOK: ${{ needs.rook.result }}
+        run: |
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          jq -n --argjson subject "$SUBJECT" --arg run "$run_url" --arg sha "$GITHUB_SHA" \
+            --arg resolve "$RESOLVE" --arg cephadm "$CEPHADM" --arg rook "$ROOK" \
+            '{subject: $subject, run: $run, workflow_sha: $sha,
+              results: {resolve: $resolve, cephadm: $cephadm, rook: $rook}}' > qualification.json
+          jq -r '"### Squid beta rehearsal\n\n\(.subject.image // "No admitted image")\n\n" +
+                 "Resolution: \(.results.resolve) · Cephadm: \(.results.cephadm) · Rook: \(.results.rook)"' \
+            qualification.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: squid-beta-qualification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qualification.json
+          if-no-files-found: error
+      - name: Require successful resolution and both smoke results
+        run: |
+          jq -e 'all(.results[]; . == "success") and
+                 (.subject.digest | test("^sha256:[0-9a-f]{64}$")) and
+                 .subject.image == ("ghcr.io/canonical/ceph@" + .subject.digest)' qualification.json

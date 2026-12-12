@@ -4,6 +4,9 @@ inputs:
   github-token:
     description: GITHUB_TOKEN from the calling workflow
     required: true
+  rook-version:
+    description: Rook release tag to install
+    default: "v1.19.11"
 
 runs:
   using: "composite"
@@ -25,7 +28,7 @@ runs:
       uses: robinraju/release-downloader@v1.6
       with: 
         repository: "rook/rook"
-        tag: "v1.19.11"
+        tag: ${{ inputs.rook-version }}
         tarBall: true
         
         
