@@ -1,0 +1,16 @@
+name: Validate pinned Tentacle upgrade fixture
+
+on:
+  push:
+    branches: [test/ceph-2177-pinned-upgrade]
+
+permissions:
+  contents: read
+
+jobs:
+  prior-pair:
+    uses: ./.github/workflows/cephadm_upgrade_rotation.yaml
+    with:
+      from_image: quay.io/ceph/ceph@sha256:c5299178c2c1140f0db892f06c7bb959c32ec7edc1ceb9b628bd581c0fd66f9e
+      to_image: ghcr.io/canonical/ceph@sha256:0db0739cc5aaf0b1f1af9203666edc0a36843e1752c3b3986b666714957f8af3
+      rotate_cephx: false
