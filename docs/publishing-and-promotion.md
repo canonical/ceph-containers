@@ -103,7 +103,10 @@ The Quincy pair exercises historical compatibility. Upstream maintenance
 has ended for this pairing. Its publisher uses a single Edge alias and an
 attempt-specific receipt. The resolver compares the release inventory with
 the original attempt's artifact and package version. Missing or expired
-evidence fails qualification. The Jammy iSCSI guest installs the generic
+evidence for the selected Edge image fails qualification. When comparing
+against an existing Quincy Beta, the resolver verifies the earlier publisher
+attempt and all its required jobs even if its inventory artifact has expired.
+The Jammy iSCSI guest installs the generic
 HWE kernel and restarts if its KVM kernel lacks `target_core_user`.
 
 The resolver verifies the Edge receipt, source run, revision and platform. It passes the resulting manifest reference to the

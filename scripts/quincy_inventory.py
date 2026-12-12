@@ -140,7 +140,7 @@ def verify_logs(log, subject, artifact_id):
     )
 
 
-def verify_inventory(api, release, subject):
+def verify_publisher(api, subject):
     run = api(f"actions/runs/{subject['run']}/attempts/{subject['attempt']}")
     job_pages = api(
         f"actions/runs/{subject['run']}/attempts/{subject['attempt']}"
@@ -149,6 +149,9 @@ def verify_inventory(api, release, subject):
     )
     jobs = [j for page in job_pages for j in page["jobs"]]
     verify_run(run, jobs, subject)
+
+
+def verify_inventory(api, release, subject):
     artifact_pages = api(
         f"actions/runs/{subject['run']}/artifacts?per_page=100", paginate=True
     )

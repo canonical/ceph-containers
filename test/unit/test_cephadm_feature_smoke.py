@@ -172,18 +172,31 @@ class SmokeTests(unittest.TestCase):
             self.assertNotIn("--preserve-digests",
                              cluster.cmd.run.call_args_list[0].args[0])
 
-    def test_local_archive_source_still_records_its_checksum(self):
+    def test_local_archive_selects_guest_and_records_file_checksum(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             rock = root / "candidate.rock"
             rock.write_bytes(b"local archive fixture")
-            cluster = smoke.Cluster(rock, root)
-            self.assertTrue(hasattr(cluster, "resolve_source"))
-            cluster.cmd.run = mock.Mock()
-            self.assertEqual(cluster.resolve_source(), f"oci-archive:{rock}")
-            self.assertEqual(cluster.source_metadata["sha256"],
-                             hashlib.sha256(rock.read_bytes()).hexdigest())
-            cluster.cmd.run.assert_not_called()
+            for version, series, guest in (
+                    ("17.2.9", "quincy", "ubuntu:22.04"),
+                    ("19.2.3", "squid", "ubuntu:24.04"),
+                    ("20.2.4", "tentacle", "ubuntu:26.04")):
+                with self.subTest(version=version):
+                    cluster = smoke.Cluster(rock, root)
+                    info = {"Architecture": "amd64", "Os": "linux",
+                            "Labels": {"ceph": "True",
+                                       "org.opencontainers.image.version":
+                                       version}}
+                    cluster.cmd.run = mock.Mock(return_value=json.dumps(info))
+                    source = f"oci-archive:{rock}"
+                    self.assertEqual(cluster.resolve_source(), source)
+                    self.assertEqual(cluster.cmd.run.call_args.args[0][-1],
+                                     source)
+                    self.assertEqual(cluster.series, series)
+                    self.assertEqual(cluster.guest_image, guest)
+                    checksum = hashlib.sha256(rock.read_bytes()).hexdigest()
+                    self.assertEqual(cluster.source_metadata["sha256"],
+                                     checksum)
 
     def test_published_artifact_selects_guest_from_version_not_tag(self):
         digest = "sha256:" + "a" * 64
@@ -402,45 +415,6 @@ class SmokeTests(unittest.TestCase):
                            if args[:2] == ["lxc", "list"])
             self.assertIn(cluster.prefix, listing)
             self.assertNotIn("--format=json", listing)
-
-
-class WorkflowTests(unittest.TestCase):
-    def test_build_jobs_keep_standard_runners_and_local_rockcraft(self):
-        for name, runner in (("build_and_test", "ubuntu-latest"),
-                             ("publish_edge", "ubuntu-22.04")):
-            with self.subTest(workflow=name):
-                text = (ROOT / f".github/workflows/{name}.yaml").read_text()
-                if name == "build_and_test":
-                    text = text.split("  build-rock:\n", 1)[1]
-                    text = text.split("  flake8-lint:\n", 1)[0]
-                self.assertIn(f"runs-on: {runner}\n", text)
-                self.assertNotIn("self-hosted", text)
-                self.assertIn("canonical/setup-lxd@", text)
-                self.assertIn("canonical/craft-actions/rockcraft-pack@", text)
-                self.assertNotIn("remote-build", text)
-                self.assertNotIn("LAUNCHPAD_CREDENTIALS", text)
-
-    def test_reusable_feature_suite_takes_the_resolved_image(self):
-        canary = (ROOT / ".github/workflows/build_and_test.yaml").read_text()
-        self.assertNotIn("  CephadmFeatureSmoke:\n", canary)
-        path = ROOT / ".github/workflows/cephadm_feature_smoke.yaml"
-        self.assertTrue(path.is_file(), "manual workflow is missing")
-        text = path.read_text()
-        self.assertIn("workflow_call:", text)
-        self.assertIn("workflow_dispatch:", text)
-        self.assertIn("      image:\n", text)
-        self.assertIn("required: true", text)
-        self.assertIn("type: string", text)
-        self.assertNotIn("pull_request:", text)
-        self.assertNotIn("push:", text)
-        self.assertNotIn("needs:", text)
-        self.assertNotIn("rockcraft-pack", text)
-        self.assertNotIn("actions/download-artifact", text)
-        self.assertIn("runs-on: self-hosted-linux-amd64-noble-large", text)
-        self.assertNotIn("noble-xlarge", text)
-        self.assertIn("CEPH_IMAGE: ${{ inputs.image }}", text)
-        self.assertIn("uvx --with tox-uv tox -e cephadm-smoke", text)
-        self.assertIn("if: always()", text)
 
 
 if __name__ == "__main__":

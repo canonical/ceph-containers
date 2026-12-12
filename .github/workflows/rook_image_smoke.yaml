@@ -32,10 +32,16 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-crane
-      - name: Verify manifest, platform and release version
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          version: '0.13.10'
+      - name: Qualify the manifest before provisioning
         run: |
-          mkdir -p "$RUNNER_TEMP/rook-smoke"
-          python3 test/scripts/rook_smoke.py image "$CEPH_IMAGE" "$LINE" > "$RUNNER_TEMP/rook-smoke/version"
+          evidence="$RUNNER_TEMP/rook-smoke"
+          uvx --from robotframework==7.5.1 robot --include preflight \
+            --variable "LINE:$LINE" --variable "IMAGE:$CEPH_IMAGE" --variable "EVIDENCE:$evidence" \
+            --outputdir "$evidence/preflight" test/robot/rook_smoke.robot
+          jq -r '"ROOK_VERSION=\(.rook)\nKUBERNETES_VERSION=\(.kubernetes)"' "$evidence/preflight.json" >> "$GITHUB_ENV"
 
       - uses: ./.github/workflows/canary-test-config
         with:
@@ -71,47 +77,18 @@ jobs:
           scripts/deploy-helper.sh deploy_operator_with_custom_image "$examples/toolbox.yaml" "$CEPH_IMAGE"
           kubectl create -f "$examples/pool-test.yaml"
 
-      - name: Wait for Ceph and verify the running images
-        run: |
-          evidence="$RUNNER_TEMP/rook-smoke"
           if [[ "$LINE" == quincy ]]; then
             (cd rook && tests/scripts/github-action-helper.sh wait_for_prepare_pod)
           else
             rook/tests/scripts/github-action-helper.sh wait_for_prepare_pod 2
           fi
-          k=(kubectl -n rook-ceph)
-          "${k[@]}" wait --for=condition=Ready cephcluster/my-cluster --timeout=10m
-          "${k[@]}" wait --for=jsonpath='{.status.phase}'=Ready cephblockpool/replicapool --timeout=5m
-          for deploy in mon-a mgr-a osd-0 osd-1 tools; do
-            "${k[@]}" wait --for=create "deployment/rook-ceph-$deploy" --timeout=2m
-            "${k[@]}" rollout status "deployment/rook-ceph-$deploy" --timeout=3m
-          done
-          cluster_image=$("${k[@]}" get cephcluster/my-cluster -o jsonpath='{.spec.cephVersion.image}')
-          [[ "$cluster_image" == "$CEPH_IMAGE" ]]
-          operator=$("${k[@]}" get deploy/rook-ceph-operator -o jsonpath='{.spec.template.spec.containers[0].image}')
-          [[ "$operator" == "docker.io/rook/ceph:$ROOK_VERSION" ]]
-          "${k[@]}" get pods -l 'app in (rook-ceph-mon,rook-ceph-mgr,rook-ceph-osd,rook-ceph-tools)' -o json |
-            python3 test/scripts/rook_smoke.py pods "$CEPH_IMAGE" > "$evidence/running-images.json"
 
-      - name: Verify Ceph membership and version, then write and read back a RADOS object
-        timeout-minutes: 5
+      - name: Qualify the deployed Rook cluster and RADOS readback
         run: |
           evidence="$RUNNER_TEMP/rook-smoke"
-          toolbox=(kubectl -n rook-ceph exec deploy/rook-ceph-tools --)
-          # The kubelet may report readiness before the daemons join Ceph.
-          until "${toolbox[@]}" ceph status -f json > "$evidence/ceph-status.json" &&
-                jq -e '(.health.status == "HEALTH_OK" or .health.status == "HEALTH_WARN") and
-                       (.quorum | length == 1) and .mgrmap.available and
-                       (.osdmap | .num_osds == 2 and .num_up_osds == 2 and .num_in_osds == 2)' "$evidence/ceph-status.json"; do
-            sleep 5
-          done
-          "${toolbox[@]}" ceph versions -f json > "$evidence/ceph-versions.json"
-          jq -e --arg version "$(cat "$evidence/version")" \
-            '.overall | keys | length == 1 and (.[0] | startswith("ceph version " + $version + " "))' "$evidence/ceph-versions.json"
-          printf '%s\n' "$CEPH_IMAGE" > "$RUNNER_TEMP/expected"
-          kubectl -n rook-ceph exec -i deploy/rook-ceph-tools -- rados -p replicapool put qualification - < "$RUNNER_TEMP/expected"
-          "${toolbox[@]}" rados -p replicapool get qualification - > "$RUNNER_TEMP/actual"
-          cmp "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          uvx --from robotframework==7.5.1 robot --include live --exitonfailure \
+            --variable "LINE:$LINE" --variable "IMAGE:$CEPH_IMAGE" --variable "EVIDENCE:$evidence" \
+            --outputdir "$evidence/live" test/robot/rook_smoke.robot
 
       - name: Record Rook smoke outcome
         if: always()

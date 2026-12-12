@@ -14,19 +14,17 @@ Edge Smoke Tests The Staged Digest Rather Than The Edge Alias
     And Every Edge Alias Should Point To    ${A}
 
 Failed Edge Smoke Does Not Hand A Digest To Admission
-    [Template]    Edge Smoke Should Fail Without Admission Outputs
-    pull
-    inspect
-    label
-    dpkg-query
-    package
-    ceph
-    version
+    FOR    ${fault}    IN    pull    inspect    label    dpkg-query    package    ceph    version
+        Given The Edge Smoke Will Fail At    ${fault}
+        When Edge Smoke Runs Against The Staged Revision
+        Then Edge Smoke Should Fail Without Admission Outputs
+    END
 
 Only Edge Aliases Move To The Qualified Digest
     Given Both Edge And Beta Start On Digest A
-    When The Edge Writer Runs Successfully
-    Then Every Edge Alias Should Point To    ${B}
+    When Edge Publication Is Attempted
+    Then The Edge Writer Should Succeed
+    And Every Edge Alias Should Point To    ${B}
     And Revision And Non-Edge Tags Should Be Unchanged
     And Only Edge Aliases Were Written
     And The Edge Receipt Should Identify    ${REV_B}    ${B}
@@ -34,13 +32,15 @@ Only Edge Aliases Move To The Qualified Digest
 A Build From An Older Main Does Not Publish
     Given Both Edge And Beta Start On Digest A
     And Main Advances After Qualification
-    When The Edge Writer Runs Successfully
-    Then Every Edge Alias Should Point To    ${A}
+    When Edge Publication Is Attempted
+    Then The Edge Writer Should Succeed
+    And Every Edge Alias Should Point To    ${A}
     And No GitHub Release Calls Were Made
 
 A Mismatched Revision Digest Does Not Publish
     Given Both Edge And Beta Start On Digest A
     And Publish Tested Digest    ${A}    ${REV_B}
+    When Edge Publication Is Attempted
     Then The Edge Writer Should Fail
     And Every Edge Alias Should Point To    ${A}
     And No GitHub Release Calls Were Made
@@ -48,6 +48,7 @@ A Mismatched Revision Digest Does Not Publish
 Missing Inventory Does Not Publish
     Given Both Edge And Beta Start On Digest A
     And An Inventory File Is Missing
+    When Edge Publication Is Attempted
     Then The Edge Writer Should Fail
     And Every Edge Alias Should Point To    ${A}
     And No GitHub Release Calls Were Made
@@ -55,6 +56,7 @@ Missing Inventory Does Not Publish
 A Failed Inventory Upload Does Not Publish
     Given Both Edge And Beta Start On Digest A
     And Inventory Upload Fails
+    When Edge Publication Is Attempted
     Then The Edge Writer Should Fail
     And Every Edge Alias Should Point To    ${A}
     And No Receipt Should Be Ready To Publish
@@ -62,18 +64,21 @@ A Failed Inventory Upload Does Not Publish
 A Split Edge Update Can Be Retried While Main Is Unchanged
     Given Both Edge And Beta Start On Digest A
     And The Edge Compatibility Tag Write Fails
-    When The Edge Writer Should Fail
-    Then Tag Should Resolve To    tentacle-edge-amd64    ${B}
+    When Edge Publication Is Attempted
+    Then The Edge Writer Should Fail
+    And Tag Should Resolve To    tentacle-edge-amd64    ${B}
     And Tag Should Resolve To    tentacle-edge    ${A}
     And No Receipt Should Be Ready To Publish
-    When The Edge Writer Runs Successfully
-    Then Every Edge Alias Should Point To    ${B}
+    When Edge Publication Is Attempted
+    Then The Edge Writer Should Succeed
+    And Every Edge Alias Should Point To    ${B}
     And The Edge Receipt Should Identify    ${REV_B}    ${B}
     And The Draft Should Have Been Created Only Once
 
 An Already Public Receipt Is Not Overwritten
     Given Both Edge And Beta Start On Digest A
     And The Edge Receipt Already Exists And Is Public
+    When Edge Publication Is Attempted
     Then The Edge Writer Should Fail
     And Every Edge Alias Should Point To    ${A}
     And No Receipt Should Be Ready To Publish

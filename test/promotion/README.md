@@ -1,4 +1,9 @@
-# Tentacle release workflow validation
+# Release workflow validation
+
+- `quincy.robot` verifies the previous publisher attempt when comparing
+  Quincy Beta with Edge, including an expired historical inventory.
+- `cephadm_image.robot` runs the live suite's source and mirror checks on
+  synthetic records, including a changed digest and an incorrect platform.
 
 - `edge.robot` exercises the edge smoke and admission scripts against a real
   loopback registry. It verifies that Docker receives the staged digest and
@@ -11,7 +16,9 @@
   or registry state. GitHub records and smoke results are simulated.
 - `../robot/tentacle_revision.robot` checks version parsing and that the edge
   allocator refuses existing tags and uncertain registry responses.
-- `check_workflows.py` checks workflow triggers, dependencies, permissions and
+- [Rook smoke fixtures](../robot/rook_smoke.md) exercise manifest checks,
+  deployment, cluster membership and RADOS readback without a live cluster.
+- `workflows.robot` checks workflow triggers, dependencies, permissions and
   digest handoff using parsed YAML. This complements the script tests; it does
   not execute GitHub Actions or verify effective permissions in GHCR.
 
@@ -23,17 +30,31 @@ Cephadm fixture unit tests, including the check that beta smoke rejects a
 mirror with the wrong digest. A failed preflight stops the edge and beta
 publishers before they can write anything.
 
-To run locally with Go, tar and `uv` installed, from the repository root:
+## Run locally
+
+Run the same Robot Framework suites as CI from the repository root. Install
+Bash, Git, `jq`, tar and `uv`. With Go installed, the following commands put
+the pinned `crane` binary in a temporary directory. You can skip this step
+if `crane` v0.21.5 is already on your path.
 
 ```sh
 bin=$(mktemp -d)
 GOBIN="$bin" go install github.com/google/go-containerregistry/cmd/crane@v0.21.5
-uv run --no-project --with pyyaml==6.0.3 python test/promotion/check_workflows.py
-PATH="$bin:$PATH" uvx --from robotframework==7.5.1 robot \
-    --outputdir /tmp/tentacle-release-robot \
-    test/promotion/edge.robot test/promotion/tentacle.robot \
-    test/robot/tentacle_revision.robot
+export PATH="$bin:$PATH"
 ```
+
+The suites use a temporary loopback registry. They need no GitHub token,
+Docker daemon, Ceph cluster or write access to GHCR.
+
+```sh
+results=$(mktemp -d)
+test/promotion/run.sh --outputdir "$results"
+```
+
+Open `report.html` or `log.html` in the printed directory. Robot also writes
+`output.xml` for CI. Use `--dryrun` to check keyword bindings or filter a
+scenario by name, for example with
+`test/promotion/run.sh --outputdir "$results" --test 'Missing Inventory Does Not Publish'`.
 
 With `actionlint` installed, check the promotion workflow and its reusable jobs:
 
