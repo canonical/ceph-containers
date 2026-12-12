@@ -112,7 +112,9 @@ function get_ip() {
 }
 
 function setupLXDMachine() {
-    sudo lxc launch --vm ubuntu:26.04 cephadm0 -c limits.cpu=4 -c limits.memory=8GiB
+    # The guest stores the ROCK, its unpacked image, and the monitoring stack.
+    sudo lxc launch --vm ubuntu:26.04 cephadm0 -c limits.cpu=4 -c limits.memory=8GiB \
+        -d root,size=20GiB
     sleep 30s
 
     sudo lxc file push ./test/scripts/cephadm_helper.sh cephadm0/root/
