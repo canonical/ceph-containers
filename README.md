@@ -48,16 +48,21 @@ on `main`. Publishing from existing stable branches is unchanged until those
 branches are backported. The Tentacle edge publisher never moves beta, stable
 or `latest`.
 
-### Tentacle beta (amd64 pilot)
+### Beta qualification
 
-The [beta promotion workflow](.github/workflows/promote_tentacle_beta.yaml) samples
-Tentacle edge every six hours UTC and can also be run manually on `main` with no
-inputs. The multi-node Cephadm and Rook smoke suites must both pass against the
-same admitted edge manifest. The workflow records both results against its
-digest before moving `tentacle-beta-amd64` and `tentacle-beta`. If both tags
-already match, it skips both live suites and publication. Beta does not imply
-upgrade or soak coverage, or manual approval. Squid and the candidate, stable
-and `latest` aliases are unchanged.
+[Run the shared read-only workflow](docs/publishing-and-promotion.md#read-only-beta-qualification-on-main)
+from `main` for Tentacle, Squid or Quincy. It verifies the release's published
+Edge manifest and tests that digest with both Cephadm and Rook.
+
+### Beta publication
+
+The [shared publisher](.github/workflows/promote_beta.yaml) runs on `main`.
+Tentacle runs every six hours and supports manual dispatch. Select Squid or
+Quincy manually to promote those lines. The writer requires both smoke
+tests against the same verified digest, rejects stale input, moves only
+the selected Beta aliases and verifies their new values. When Beta already
+matches Edge, production skips both tests and writes. Use the read-only
+workflow to test that digest again.
 
 See [promotion and recovery](docs/publishing-and-promotion.md) for evidence,
 operator instructions and the boundaries for later tiers.

@@ -9,16 +9,23 @@ Suite Teardown      Stop Disposable Registry
 Test Setup          Prepare Beta Promotion
 
 *** Test Cases ***
-Beta Promotes The Tested Digest Even If Edge Advances
+Beta Rejects A Stale Digest When Edge Advances
     Given Revision Is Admitted To Edge    ${REV_A}    ${A}
     When A Tick Is Resolved
     And Revision Is Admitted To Edge    ${REV_B}    ${B}
-    And Publication Is Attempted    success    success
-    Then The Tick Should Test    ${REV_A}    ${A}
-    And Both Beta Aliases Should Resolve To    ${A}
+    Then Publication Should Fail    edge changed since resolution    success    success
+    And The Tick Should Test    ${REV_A}    ${A}
+    And Beta Aliases Should Not Exist
     And Both Edge Aliases Should Resolve To    ${B}
     And Both Revision Tags Should Retain Their Digests
     And Other Release Tags Should Still Resolve To    ${B}
+    And No Beta Writes Were Attempted
+
+Beta Publishes Only The Tested Digest
+    Given Revision Is Admitted To Edge    ${REV_A}    ${A}
+    When A Tick Is Resolved
+    And Publication Is Attempted    success    success
+    Then Both Beta Aliases Should Resolve To    ${A}
     And Only Beta Aliases Were Written
 
 Both Smokes Must Succeed To Publish

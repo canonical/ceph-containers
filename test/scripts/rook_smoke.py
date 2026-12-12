@@ -2,11 +2,16 @@
 
 import hashlib
 import json
+import os
+from pathlib import Path
 import re
 import subprocess
 import sys
 from collections import Counter
 
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from ceph_release import RELEASES  # noqa: E402
 
 IMAGE = re.compile(r"ghcr\.io/canonical/ceph@(sha256:[0-9a-f]{64})")
 MANIFEST_TYPES = {
@@ -21,7 +26,7 @@ CONTAINERS = {
 }
 
 
-def check_image(image):
+def check_image(image, line="tentacle"):
     match = IMAGE.fullmatch(image)
     if not match:
         raise ValueError("expected ghcr.io/canonical/ceph@sha256:<64 hex>")
@@ -37,8 +42,8 @@ def check_image(image):
     labels = config["config"]["Labels"]
     version = labels["org.opencontainers.image.version"]
     if (labels.get("ceph") != "True" or
-            not re.fullmatch(r"20\.2\.[1-9][0-9]*", version)):
-        raise ValueError(f"expected Tentacle 20.2.1+ Ceph, got {version}")
+            not re.fullmatch(RELEASES[line].version, version)):
+        raise ValueError(f"expected {line} Ceph, got {version}")
     return version
 
 
@@ -69,9 +74,15 @@ def check_pods(image, pods):
 
 
 if __name__ == "__main__":
-    phase, image = sys.argv[1:]
+    phase, image, *args = sys.argv[1:]
     if phase == "image":
-        print(check_image(image))
+        line, = args
+        print(check_image(image, line))
+        if env := os.getenv("GITHUB_ENV"):
+            with open(env, "a") as output:
+                print(f"ROOK_VERSION={RELEASES[line].rook}", file=output)
+                print(f"KUBERNETES_VERSION={RELEASES[line].kubernetes}",
+                      file=output)
     elif phase == "pods":
         print(json.dumps(check_pods(image, json.load(sys.stdin)), indent=2))
     else:

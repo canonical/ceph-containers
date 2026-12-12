@@ -1,0 +1,76 @@
+name: Promote Ceph amd64 Edge to Beta
+run-name: Promote ${{ inputs.line || 'tentacle' }} Edge to Beta
+
+on:
+  schedule:
+    - cron: '17 */6 * * *' # UTC; off the top of the hour
+  workflow_dispatch:
+    inputs:
+      line:
+        description: Ceph release line
+        type: choice
+        required: true
+        default: tentacle
+        options: [tentacle, squid, quincy]
+
+permissions: {}
+
+jobs:
+  promotion-registry-tests:
+    if: >-
+      github.repository == 'canonical/ceph-containers' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/tentacle_promotion_registry_tests.yaml
+
+  qualification:
+    needs: promotion-registry-tests
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/qualify_beta.yaml
+    with:
+      line: ${{ github.event_name == 'schedule' && 'tentacle' || inputs.line }}
+      skip_unchanged: true
+
+  publish:
+    needs: qualification
+    if: >-
+      github.repository == 'canonical/ceph-containers' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      needs.qualification.result == 'success' &&
+      needs.qualification.outputs.state == 'qualify' &&
+      needs.qualification.outputs.cephadm == 'success' && needs.qualification.outputs.rook == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: ceph-${{ inputs.line || 'tentacle' }}-beta-writer
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-crane
+      - uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef # v3.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish and verify the qualified Beta digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LINE: ${{ github.event_name == 'schedule' && 'tentacle' || inputs.line }}
+          SUBJECT: ${{ needs.qualification.outputs.subject }}
+          CEPHADM_RESULT: ${{ needs.qualification.outputs.cephadm }}
+          ROOK_RESULT: ${{ needs.qualification.outputs.rook }}
+        run: python3 scripts/promote-beta
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ inputs.line || 'tentacle' }}-beta-publication-${{ github.run_id }}-${{ github.run_attempt }}
+          path: publication.json
+          if-no-files-found: error

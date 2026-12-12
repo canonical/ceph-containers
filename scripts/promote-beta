@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Publish a single qualified Ceph manifest under the line's writer lock."""
+
+import json
+import os
+from pathlib import Path
+from urllib.parse import quote
+
+from ceph_release import (DIGEST, GITHUB_REPO, IMAGE_REPO, RELEASES,
+                          PromotionError, Registry, check_revision, github,
+                          read_aliases, receipt_tag, require, verify_receipt)
+
+
+def publish(registry, api, subject, cephadm_result, rook_result):
+    require(cephadm_result == rook_result == "success",
+            "both smokes must succeed to publish")
+    line = subject["line"]
+    require(line in RELEASES and subject["state"] == "qualify",
+            "invalid qualification subject")
+    policy = RELEASES[line]
+    digest = subject["digest"]
+    previous = subject["previous"]
+    require(DIGEST.fullmatch(digest) and
+            (previous == "absent" or DIGEST.fullmatch(previous)) and
+            previous != digest and subject["image"] == f"{registry.repo}@{digest}",
+            "invalid pinned or previous digest")
+
+    tag = receipt_tag(subject["revision"], line)
+    release = api(f"releases/tags/{quote(tag, safe='')}")
+    observed = verify_receipt(api, release, digest, line)
+    require(all(subject[key] == value for key, value in observed.items()),
+            "edge receipt changed since resolution")
+    check_revision(registry, subject["revision"], digest)
+
+    aliases = policy.beta
+    current = read_aliases(registry, aliases, optional=True)
+    expected = (digest,) * len(aliases)
+    before = (previous,) * len(aliases)
+    # Only the original attempt can finish an interrupted platform-first pair.
+    partial = len(aliases) == 2 and current == (digest, previous)
+    require(current in (before, expected) or partial,
+            f"beta changed since resolution: observed {current}")
+    require(read_aliases(registry, policy.edge) == (digest,) * len(policy.edge),
+            "edge changed since resolution")
+    for alias, actual in zip(aliases, current):
+        if actual != digest:
+            registry.tag(digest, alias)
+            require(registry.manifest(alias)[0] == digest,
+                    f"post-write verification failed for {alias}")
+    require(read_aliases(registry, aliases) == expected,
+            "post-write verification failed for beta")
+    return {"line": line, "digest": digest, "aliases": list(aliases),
+            "previous": previous, "verified": True}
+
+
+def main():
+    require(os.environ["GITHUB_REPOSITORY"] == GITHUB_REPO and
+            os.environ["GITHUB_REF"] == "refs/heads/main" and
+            os.environ["GITHUB_EVENT_NAME"] in {"workflow_dispatch", "schedule"},
+            "publication requires canonical main")
+    subject = json.loads(os.environ["SUBJECT"])
+    require(subject["line"] == os.environ["LINE"] and
+            (os.environ["GITHUB_EVENT_NAME"] != "schedule" or
+             subject["line"] == "tentacle"), "unexpected publication line")
+    result = publish(Registry(IMAGE_REPO), github, subject,
+                     os.environ["CEPHADM_RESULT"], os.environ["ROOK_RESULT"])
+    result.update(run_id=os.environ["GITHUB_RUN_ID"],
+                  attempt=os.environ["GITHUB_RUN_ATTEMPT"],
+                  workflow_sha=os.environ["GITHUB_SHA"])
+    Path("publication.json").write_text(json.dumps(result, indent=2) + "\n")
+    summary = f"Verified {', '.join(result['aliases'])} at {result['digest']}"
+    print(summary)
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as stream:
+        print(summary, file=stream)
+
+
+if __name__ == "__main__":
+    main()

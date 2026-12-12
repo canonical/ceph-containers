@@ -1,4 +1,4 @@
-# Tentacle release workflow validation
+# Ceph release workflow validation
 
 - `edge.robot` exercises the edge smoke and admission scripts against a real
   loopback registry. It verifies that Docker receives the staged digest and
@@ -10,6 +10,8 @@
   cancellation, skipped or missing results for either Cephadm or Rook,
   no-change, stale runs, partial-write retry, and invalid provenance, platform
   or registry state. GitHub records and smoke results are simulated.
+- `../unit/test_beta_publication.py` checks the release-specific tag sets,
+  stale inputs, publication evidence and manual dispatch boundaries.
 - `../robot/tentacle_revision.robot` checks version parsing and that the edge
   allocator refuses existing tags and uncertain registry responses.
 - `check_workflows.py` checks workflow triggers, dependencies, permissions and
@@ -41,12 +43,13 @@ PATH="$bin:$PATH" uvx --from robotframework==7.5.1 robot \
 With `actionlint` installed, check the promotion workflow and its reusable jobs:
 
 ```sh
-actionlint .github/workflows/publish_edge.yaml .github/workflows/promote_tentacle_beta.yaml \
+actionlint .github/workflows/publish_edge.yaml .github/workflows/promote_beta.yaml \
     .github/workflows/tentacle_promotion_registry_tests.yaml \
+    .github/workflows/qualify_beta.yaml \
     .github/workflows/cephadm_feature_smoke.yaml .github/workflows/rook_image_smoke.yaml
 ```
 
 These checks do not exercise GitHub scheduling and effective token permissions,
 GHCR writes, or the live three-node smoke. Use the [Cephadm instructions](../README.md)
 for live qualification on a disposable host, and the [promotion runbook](../../docs/publishing-and-promotion.md)
-for verifying an authorized pilot run.
+for verifying an authorized promotion.
