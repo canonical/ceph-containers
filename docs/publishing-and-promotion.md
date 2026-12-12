@@ -86,6 +86,50 @@ Before enabling the pilot on `main`, confirm the expected existing tag state
 and the repository's GHCR Actions access. After the first authorized run,
 compare both public beta digests with the recorded smoke subject.
 
+## Manual Tentacle beta qualification rehearsal
+
+From `main`, dispatch **Rehearse Tentacle beta qualification** with no inputs.
+It uses the production resolver to verify the edge inventory receipt, source
+run, revision and platform. It passes the resulting manifest reference to the
+three-node Cephadm smoke and Rook smoke in parallel, including when beta already
+matches edge. Both jobs have read-only repository access. The workflow uploads
+Actions artifacts and has no registry writer.
+
+```sh
+repo=canonical/ceph-containers
+gh workflow run qualify_tentacle_beta.yaml --repo "$repo" --ref main
+```
+
+Set `run_id` to the numeric ID in the returned run URL. Watch the jobs and
+download the evidence for that attempt, including after a smoke failure.
+
+```sh
+gh run watch "$run_id" --repo "$repo" --exit-status
+attempt=$(gh run view "$run_id" --repo "$repo" --json attempt --jq .attempt)
+gh run download "$run_id" --repo "$repo" \
+    --name "tentacle-beta-qualification-$run_id-$attempt" --dir "qualification-$run_id-$attempt"
+jq '{subject,results,run}' "qualification-$run_id-$attempt/qualification.json"
+```
+
+`qualification.json` names the exact manifest, edge revision, source commit,
+edge run and rehearsal attempt. All three results (`resolve`, `cephadm` and
+`rook`) must be `success`. The run also contains the Cephadm diagnostics and
+`rook-image-smoke-*` with the Rook result, kubelet image IDs and Ceph daemon
+versions. Artifacts follow the repository's Actions retention settings. A new
+dispatch samples edge again.
+
+The Rook smoke uses v1.20.11 with the canary's Kubernetes v1.35.0 on an amd64
+Jammy runner. The Rook 1.20 series supports Kubernetes v1.31–v1.37 and Tentacle
+v20.2.1 or newer. Canonical qualifies its own rock with this version pairing.
+[Upstream support matrix](https://rook.io/docs/rook/latest-release/Getting-Started/maintenance-and-support/#supported-versions)
+and [Rook 1.20 Ceph version policy](https://rook.io/docs/rook/v1.20/Upgrade/ceph-upgrade/#supported-versions).
+
+The smoke checks the single image manifest, OS, architecture and version label
+before setup. On a disposable single-node cluster it checks the monitor,
+manager, both OSDs and toolbox against the requested pull digest, checks the
+reported Ceph version and OSD membership, and writes and reads back a RADOS
+object through the toolbox.
+
 ## Later expansion (not enabled here)
 
 Additional lines and architectures need their own admitted revisions and
