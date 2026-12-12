@@ -8,7 +8,7 @@ set -xeEo pipefail
 #  - ceph-common creates the ceph daemon user (uid/gid 64045) that
 #    cephadm bootstrap chowns its runtime dirs to
 # Tracked via https://bugs.launchpad.net/ubuntu/+source/ceph/+bug/2150665.
-PACKAGES="cephadm openssh-server jq python3-ceph-common ceph-common"
+PACKAGES="cephadm openssh-server jq curl python3-ceph-common ceph-common"
 
 function prep_docker() {
     # Run a local registry.
@@ -98,7 +98,7 @@ function bootstrap() {
     local ip="${2:?missing}"
     # Run cephadm bootstrap in a subshell so we can capture diagnostics on
     # failure without losing the original non-zero exit code.
-    sudo cephadm --image "$image" bootstrap --mon-ip "$ip" --single-host-defaults --skip-dashboard --skip-monitoring-stack || {
+    sudo cephadm --image "$image" bootstrap --mon-ip "$ip" --single-host-defaults --skip-dashboard || {
         rc=$?
         echo "cephadm bootstrap failed with exit code $rc; capturing diagnostics" >&2
         capture_bootstrap_diagnostics || true
@@ -112,7 +112,9 @@ function get_ip() {
 }
 
 function setupLXDMachine() {
-    sudo lxc launch --vm ubuntu:26.04 cephadm0 -c limits.cpu=4 -c limits.memory=8GiB
+    # The guest stores the ROCK, its unpacked image, and the monitoring stack.
+    sudo lxc launch --vm ubuntu:26.04 cephadm0 -c limits.cpu=4 -c limits.memory=8GiB \
+        -d root,size=20GiB
     sleep 30s
 
     sudo lxc file push ./test/scripts/cephadm_helper.sh cephadm0/root/
@@ -146,6 +148,62 @@ function deploy_cephadm() {
 
 function deploy_osd() {
   sudo cephadm shell -- ceph orch apply osd --all-available-devices
+}
+
+function ceph_exporter_ready() {
+    local candidate="${1:?missing candidate digest}"
+    local prometheus="${2:?missing Prometheus URL}"
+    timeout 20s sudo cephadm shell -- ceph orch ps --daemon_type ceph-exporter --refresh --format json |
+        jq -e --arg candidate "$candidate" 'any(.[]; .status_desc == "running" and
+            ((.container_image_digests // []) | index($candidate) != null))' >/dev/null || return 1
+
+    # This exporter metric reports successful admin-socket pings. Query
+    # Prometheus rather than the endpoint itself to prove scraping works.
+    curl --fail --silent --show-error --max-time 10 --get \
+        --data-urlencode 'query=ceph_daemon_socket_up{ceph_daemon=~"(ceph-)?osd[.].+"} == 1' \
+        "$prometheus/api/v1/query" |
+        jq -e '.status == "success" and (.data.result | length > 0)' >/dev/null
+}
+
+function wait_for_ceph_exporter() {
+    local image="${1:?missing candidate image}"
+    local candidate ip
+    candidate=$(sudo docker image inspect --format '{{json .RepoDigests}}' "$image" |
+        jq -er --arg prefix "${image%:*}@sha256:" '[.[] | select(startswith($prefix))][0]')
+    ip=$(get_ip)
+    local deadline=$((SECONDS + 300))
+    until ceph_exporter_ready "$candidate" "http://$ip:9095"; do
+        if (( SECONDS >= deadline )); then
+            echo "Timed out waiting for ceph-exporter from $candidate and an OSD metric in Prometheus" >&2
+            timeout 20s sudo cephadm shell -- ceph orch ps --refresh || true
+            return 1
+        fi
+        sleep 10
+    done
+    echo "Prometheus has scraped OSD metrics from ceph-exporter ($candidate)"
+}
+
+function canary_diagnostic() {
+    echo "=== $* ==="
+    timeout 12s sudo "$@" || echo "Diagnostic failed or timed out (exit $?)" >&2
+}
+
+function capture_canary_diagnostics() {
+    local image="${1:?missing candidate image}"
+    local -a ceph=(cephadm --image "$image" shell -- ceph)
+
+    canary_diagnostic lsblk -o NAME,SIZE,TYPE,FSTYPE,RO,MOUNTPOINTS
+    canary_diagnostic pvs --noheadings -o pv_name,vg_name,pv_size
+    canary_diagnostic free -m
+    canary_diagnostic df -h / /var/lib/docker
+    canary_diagnostic "${ceph[@]}" health detail
+    canary_diagnostic "${ceph[@]}" orch device ls --wide --refresh
+    canary_diagnostic "${ceph[@]}" orch ls
+    canary_diagnostic "${ceph[@]}" orch ps --refresh
+    canary_diagnostic docker ps -a --format '{{.Names}}: {{.Image}} ({{.Status}})'
+    canary_diagnostic journalctl --no-pager -b -n 150 -u 'ceph-*@mgr.*'
+    canary_diagnostic journalctl --no-pager -b -n 100 -u docker.service
+    canary_diagnostic journalctl --no-pager -k -b -n 30 --grep='Out of memory|oom-kill|Killed process|I/O error'
 }
 
 function get_num_objs() {
