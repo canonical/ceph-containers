@@ -2,6 +2,8 @@ name: Rehearse Tentacle beta qualification
 
 on:
   workflow_dispatch:
+  push:
+    branches: [test/ceph-2169-rook-rehearsal]
 
 permissions:
   contents: read
