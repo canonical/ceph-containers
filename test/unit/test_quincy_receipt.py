@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "promotion"))
 from quincy_fixture import (ReceiptFixture, edge, fixture,  # noqa: E402
-                            resolver)
+                            publisher_logs, resolver)
 
 
 class ReceiptTests(ReceiptFixture, unittest.TestCase):
@@ -83,14 +83,11 @@ class ReceiptTests(ReceiptFixture, unittest.TestCase):
         subject = resolver.verify_receipt(
             self.case["release"], self.case["pinned"]
         )
-        log = (
-            f"Inventory the tested image DIGEST: {subject['digest']}\n"
-            f"Prepare inventory release DIGEST: {subject['digest']}\n"
-            "Hand inventory to the publisher Artifact "
-            f"inventory-{subject['revision']}.zip successfully finalized. "
-            "Artifact ID 778\n"
-        )
+        log = publisher_logs(self.case, artifact_id=7770)
         with self.assertRaisesRegex(ValueError, "did not upload"):
+            resolver.verify_logs(log, subject, 777)
+        log = publisher_logs(self.case, admit_digest="sha256:" + "e" * 64)
+        with self.assertRaisesRegex(ValueError, "missing digest"):
             resolver.verify_logs(log, subject, 777)
 
     def test_publisher_failure_and_receipt_tag_mismatch_are_rejected(self):

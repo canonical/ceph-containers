@@ -1,10 +1,12 @@
 """Check the attempt and package inventory in a Jammy publisher receipt."""
 
 import hashlib
+from io import BytesIO
 from pathlib import Path
 import re
 import subprocess
 from tempfile import TemporaryDirectory
+from zipfile import ZipFile
 
 REPO = "canonical/ceph-containers"
 IMAGE_REPO = "ghcr.io/canonical/ceph"
@@ -27,6 +29,7 @@ RECEIPT = re.compile(
     r"and kubectl binary/build metadata\.\n?$"
 )
 FILES = {"sbom.spdx.json", "packages.tsv", "kubectl.txt"}
+STAGE = "Stage and qualify a permanent Quincy revision"
 
 
 def require(condition, message):
@@ -103,7 +106,7 @@ def verify_run(run, jobs, subject):
         "untrusted publisher run or attempt",
     )
     names = {
-        "Stage and qualify a permanent Quincy revision",
+        STAGE,
         "admit",
         "publish_receipt",
     }
@@ -119,25 +122,35 @@ def verify_run(run, jobs, subject):
     )
 
 
-def verify_logs(log, subject, artifact_id):
-    lines = log.splitlines()
-    for step in ("Inventory the tested image", "Prepare inventory release"):
+def step_log(archive, job, step):
+    pattern = re.compile(rf"{re.escape(job)}/[0-9]+_{re.escape(step)}\.txt")
+    files = [f for f in archive.infolist() if pattern.fullmatch(f.filename)]
+    require(len(files) == 1, f"missing or ambiguous publisher step: {step}")
+    return archive.read(files[0]).decode("utf-8-sig").splitlines()
+
+
+def verify_logs(data, subject, artifact_id):
+    # gh run view can omit step names. Use the named files from the exact
+    # attempt and never accept a matching digest from some other step.
+    with ZipFile(BytesIO(data)) as archive:
+        for job, step in (
+            (STAGE, "Inventory the tested image"),
+            ("admit", "Prepare inventory release, then update and verify "
+             "quincy-edge"),
+        ):
+            lines = step_log(archive, job, step)
+            require(
+                any(line.endswith(f" DIGEST: {subject['digest']}")
+                    for line in lines),
+                f"missing digest in publisher {step} logs",
+            )
+        lines = step_log(archive, STAGE, "Hand inventory to the publisher")
+        expected = (f"Artifact inventory-{subject['revision']}.zip "
+                    f"successfully finalized. Artifact ID {artifact_id}")
         require(
-            any(
-                step in line and f"DIGEST: {subject['digest']}" in line
-                for line in lines
-            ),
-            f"missing digest in publisher {step} logs",
+            any(line.endswith(expected) for line in lines),
+            "publisher attempt did not upload the inventory artifact",
         )
-    expected = (f"Artifact inventory-{subject['revision']}.zip "
-                f"successfully finalized. Artifact ID {artifact_id}")
-    require(
-        any(
-            "Hand inventory to the publisher" in line and expected in line
-            for line in lines
-        ),
-        "publisher attempt did not upload the inventory artifact",
-    )
 
 
 def verify_publisher(api, subject):
@@ -170,16 +183,9 @@ def verify_inventory(api, release, subject):
     )
     artifact = artifacts[0]
     log = command(
-        "gh",
-        "run",
-        "view",
-        subject["run"],
-        "--repo",
-        REPO,
-        "--attempt",
-        subject["attempt"],
-        "--log",
-    ).decode()
+        "gh", "api", f"repos/{REPO}/actions/runs/{subject['run']}"
+        f"/attempts/{subject['attempt']}/logs", timeout=360,
+    )
     verify_logs(log, subject, artifact["id"])
     with TemporaryDirectory(prefix="quincy-inventory-") as tmp:
         release_dir, artifact_dir = (

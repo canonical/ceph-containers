@@ -1,8 +1,10 @@
 """Simulate Quincy registry reads, GitHub releases and publisher attempts."""
 
+from io import BytesIO
 from pathlib import Path
 import sys
 from unittest.mock import Mock, patch
+from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import ceph_release as edge  # noqa: E402
@@ -95,6 +97,25 @@ def fixture(version, stamp, hex_digit, source_digit, run, attempt):
     )
 
 
+def publisher_logs(case, artifact_id=777, *, admit_digest=None):
+    stage = "Stage and qualify a permanent Quincy revision"
+    buffer = BytesIO()
+    with ZipFile(buffer, "w") as archive:
+        archive.writestr(f"{stage}/9_Inventory the tested image.txt",
+                         f"2026-12-12T09:38:12Z   DIGEST: {case['pinned']}\n")
+        archive.writestr(
+            "admit/5_Prepare inventory release, then update and verify "
+            "quincy-edge.txt",
+            f"2026-12-12T09:38:43Z   DIGEST: {admit_digest or case['pinned']}",
+        )
+        archive.writestr(
+            f"{stage}/10_Hand inventory to the publisher.txt",
+            f"2026-12-12T09:38:34Z Artifact inventory-{case['revision']}.zip "
+            f"successfully finalized. Artifact ID {artifact_id}\n",
+        )
+    return buffer.getvalue()
+
+
 class ReceiptFixture:
     def reset(self):
         self.case = fixture("17.2.9", "20261212T093654718Z", "a", "b", 100, 1)
@@ -153,15 +174,10 @@ class ReceiptFixture:
         c = self.case
         if args[0] == "bash":
             return self.actual_command(*args, **kwargs)
-        if args[:3] == ("gh", "run", "view"):
-            assert args[args.index("--attempt") + 1] == str(c["attempt"])
-            return (
-                f"Inventory the tested image DIGEST: {c['pinned']}\n"
-                f"Prepare inventory release DIGEST: {c['pinned']}\n"
-                "Hand inventory to the publisher Artifact "
-                f"inventory-{c['revision']}.zip successfully finalized. "
-                "Artifact ID 777\n"
-            ).encode()
+        logs = (f"repos/{resolver.REPO}/actions/runs/{c['run']}"
+                f"/attempts/{c['attempt']}/logs")
+        if args == ("gh", "api", logs):
+            return publisher_logs(c)
         if args[:3] in (
             ("gh", "release", "download"),
             ("gh", "run", "download"),
