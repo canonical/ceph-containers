@@ -63,10 +63,11 @@ on the LXD host. CI does not enable retention.
 `Cephadm image feature smoke` runs on `self-hosted-linux-amd64-noble-large`.
 It can be dispatched directly with an explicit public image reference or
 called as a read-only reusable workflow. The [Tentacle beta publisher](../docs/publishing-and-promotion.md)
-calls it with a digest pinned before provisioning; this is the only functional
-beta gate. It does not build a ROCK or change the existing automatic Cephadm
-and Rook canaries. Publish/build runner choices are unchanged; there is no
-automatic XL fallback. The [local promotion suite](promotion/README.md) tests
+calls it and the Rook smoke with one digest pinned before provisioning. Both
+must succeed for that digest to reach the writer. The smoke does not build a
+ROCK or change the existing automatic Cephadm and Rook canaries. Publish/build
+runner choices are unchanged; there is no automatic XL fallback.
+The [local promotion suite](promotion/README.md) tests
 registry and workflow-helper semantics without running Ceph.
 
 ## Coverage boundaries

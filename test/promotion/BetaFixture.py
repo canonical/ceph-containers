@@ -101,10 +101,11 @@ class BetaFixture:
     @keyword
     def a_fresh_tick_completes_successfully(self):
         subject = self.resolve_tick()
-        self.beta.publish(self.registry, self.api, subject, "success")
+        self.beta.publish(self.registry, self.api, subject,
+                          cephadm_result="success", rook_result="success")
 
     @keyword
-    def publication_is_attempted(self, outcome):
+    def publication_is_attempted(self, cephadm_result, rook_result):
         tag = self.registry.tag
 
         def write(digest, alias):
@@ -117,7 +118,8 @@ class BetaFixture:
             tag(digest, alias)
 
         with patch.object(self.registry, "tag", write):
-            self.beta.publish(self.registry, self.api, self.subject, outcome)
+            self.beta.publish(self.registry, self.api, self.subject,
+                              cephadm_result, rook_result)
 
     @keyword
     def only_beta_aliases_were_written(self):

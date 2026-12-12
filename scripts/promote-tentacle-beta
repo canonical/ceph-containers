@@ -167,8 +167,9 @@ def resolve(registry, api):
                 state="no-change" if digest == previous else "qualify")
 
 
-def publish(registry, api, subject, smoke_result):
-    require(smoke_result == "success", "smoke did not succeed; no publication")
+def publish(registry, api, subject, cephadm_result, rook_result):
+    require(cephadm_result == "success" and rook_result == "success",
+            f"both smokes must succeed to publish (Cephadm={cephadm_result!r}, Rook={rook_result!r})")
     digest = subject["digest"]
     previous = subject["previous"]
     require(DIGEST.fullmatch(digest) and (previous == "absent" or DIGEST.fullmatch(previous)),
@@ -221,9 +222,11 @@ def main(phase):
         record(f"Tentacle beta writer for `{subject['revision']}` at `{IMAGE_REPO}@{subject['digest']}`. "
                f"Expected previous beta: `{subject['previous']}`. Source: `{subject['source']}`. "
                f"[Edge qualification](https://github.com/{GITHUB_REPO}/actions/runs/{subject['edge_run']}); "
-               f"[Cephadm smoke and diagnostics](https://github.com/{GITHUB_REPO}/actions/runs/"
+               f"[Cephadm and Rook smoke results](https://github.com/{GITHUB_REPO}/actions/runs/"
                f"{os.environ['GITHUB_RUN_ID']}) (suite revision `{os.environ['GITHUB_SHA']}`).")
-        result = publish(registry, github, subject, os.environ["SMOKE_RESULT"])
+        result = publish(registry, github, subject,
+                         cephadm_result=os.environ["CEPHADM_RESULT"],
+                         rook_result=os.environ["ROOK_RESULT"])
         record(f"Tentacle beta: **{result}**. `{BETA[0]}` and `{BETA[1]}` → `{subject['digest']}`.")
     else:
         raise PromotionError("usage: promote-tentacle-beta {resolve,publish}")

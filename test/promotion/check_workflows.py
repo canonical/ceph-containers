@@ -1,5 +1,9 @@
 """Check release policy at the Actions boundary, not YAML formatting."""
+import json
+import os
 from pathlib import Path
+import subprocess
+import tempfile
 import unittest
 
 import yaml
@@ -84,28 +88,85 @@ class ReleaseWorkflowTests(unittest.TestCase):
         for name in ("image", "digest"):
             self.assertEqual(resolve["outputs"][name],
                              f"${{{{ steps.pin.outputs.{name} }}}}")
-        self.assertEqual(jobs["qualify"]["needs"], "resolve")
-        self.assertEqual(jobs["qualify"]["with"]["image"],
-                         "${{ needs.resolve.outputs.image }}")
-        self.assertEqual(jobs["qualify"]["uses"],
-                         "./.github/workflows/cephadm_feature_smoke.yaml")
+        for name, workflow in (("cephadm", "cephadm_feature_smoke.yaml"),
+                               ("rook", "rook_image_smoke.yaml")):
+            smoke = jobs[name]
+            self.assertEqual(smoke["needs"], "resolve")
+            self.assertEqual(smoke["if"],
+                             "needs.resolve.outputs.state == 'qualify'")
+            self.assertEqual(smoke["permissions"], {"contents": "read"})
+            self.assertEqual(smoke["with"],
+                             {"image": "${{ needs.resolve.outputs.image }}"})
+            self.assertEqual(smoke["uses"], f"./.github/workflows/{workflow}")
         writer = jobs["publish"]
-        self.assertEqual(set(writer["needs"]), {"resolve", "qualify"})
-        self.assertIn("needs.qualify.result == 'success'", writer["if"])
-        self.assertIn("github.ref == 'refs/heads/main'", writer["if"])
-        self.assertIn("github.repository == 'canonical/ceph-containers'",
-                      writer["if"])
+        self.assertEqual(set(writer["needs"]),
+                         {"resolve", "cephadm", "rook", "evidence"})
+        required = {part.strip() for part in writer["if"].split("&&")}
+        self.assertEqual(required, {
+            "github.repository == 'canonical/ceph-containers'",
+            "github.ref == 'refs/heads/main'",
+            "(github.event_name == 'schedule' || "
+            "github.event_name == 'workflow_dispatch')",
+            "needs.resolve.outputs.state == 'qualify'",
+            "needs.cephadm.result == 'success'",
+            "needs.rook.result == 'success'",
+        })
+        self.assertEqual(writer["concurrency"]["group"],
+                         "ceph-tentacle-beta-writer")
         self.assertEqual(writer["concurrency"]["cancel-in-progress"], "false")
         writer_step = "Publish and verify only the two Tentacle beta aliases"
         publish_step = step(writer, writer_step)
         env = publish_step["env"]
         self.assertEqual(env["DIGEST"], "${{ needs.resolve.outputs.digest }}")
-        self.assertEqual(env["SMOKE_RESULT"], "${{ needs.qualify.result }}")
+        self.assertEqual(env["CEPHADM_RESULT"], "${{ needs.cephadm.result }}")
+        self.assertEqual(env["ROOK_RESULT"], "${{ needs.rook.result }}")
         self.assertEqual({name for name, job in jobs.items()
                           if job["permissions"].get("packages") == "write"},
                          {"publish"})
-        for name in ("qualify", "publish"):
-            self.assertNotIn("always()", jobs[name]["if"])
+
+    def test_promotion_records_evidence_for_each_qualified_subject(self):
+        job = load("promote_tentacle_beta.yaml")["jobs"]["evidence"]
+        self.assertEqual(set(job["needs"]), {"resolve", "cephadm", "rook"})
+        self.assertEqual(job["if"], "always() && "
+                         "needs.resolve.result == 'success' && "
+                         "needs.resolve.outputs.state == 'qualify'")
+        self.assertEqual(job["permissions"], {})
+        record, upload, check = job["steps"]
+        self.assertEqual(record["env"]["JOBS"], "${{ toJSON(needs) }}")
+        self.assertTrue(upload["uses"].startswith("actions/upload-artifact@"))
+        self.assertEqual(upload["with"]["path"], "qualification.json")
+        self.assertEqual(upload["with"]["if-no-files-found"], "error")
+        digest = "sha256:" + "a" * 64
+        subject = {"digest": digest,
+                   "image": f"ghcr.io/canonical/ceph@{digest}"}
+        outcomes = [("success", "success"), ("success", "failure"),
+                    ("skipped", "success"), ("success", "cancelled")]
+        for cephadm, rook in outcomes:
+            with self.subTest(cephadm=cephadm, rook=rook), \
+                    tempfile.TemporaryDirectory() as directory:
+                results = {"resolve": "success", "cephadm": cephadm,
+                           "rook": rook}
+                needs = {k: {"result": v} for k, v in results.items()}
+                needs["resolve"]["outputs"] = subject
+                env = {
+                    **os.environ,
+                    "JOBS": json.dumps(needs),
+                    "GITHUB_SERVER_URL": "https://github.com",
+                    "GITHUB_REPOSITORY": "canonical/ceph-containers",
+                    "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1",
+                    "GITHUB_SHA": "a" * 40,
+                    "GITHUB_STEP_SUMMARY": str(Path(directory) / "summary"),
+                }
+                subprocess.run(["bash", "-eu", "-c", record["run"]],
+                               cwd=directory, env=env, check=True)
+                path = Path(directory) / upload["with"]["path"]
+                report = json.loads(path.read_text())
+                self.assertEqual(report["subject"], subject)
+                self.assertEqual(report["results"], results)
+                gate = subprocess.run(["bash", "-eu", "-c", check["run"]],
+                                      cwd=directory, capture_output=True)
+                self.assertEqual(gate.returncode == 0,
+                                 cephadm == rook == "success")
 
     def test_canary_runs_the_read_only_registry_suite(self):
         canary = load("build_and_test.yaml")
