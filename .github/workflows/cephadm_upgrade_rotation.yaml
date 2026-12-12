@@ -1,0 +1,88 @@
+name: Cephadm upgrade and CephX rotation
+
+on:
+  workflow_dispatch:
+    inputs:
+      from_image:
+        description: 'Source linux/amd64 image as registry/repository@sha256:…'
+        type: string
+        required: true
+      to_image:
+        description: 'Target linux/amd64 image as registry/repository@sha256:…'
+        type: string
+        required: true
+      rotate_cephx:
+        description: 'Also run CephX rotation after the upgrade checks pass'
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      from_image:
+        type: string
+        required: true
+      to_image:
+        type: string
+        required: true
+      rotate_cephx:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  upgrade-and-rotate:
+    runs-on: self-hosted-linux-amd64-noble-large
+    timeout-minutes: 120
+    env:
+      REPORT_NAME: cephadm-upgrade-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check fixture helpers
+        run: python3 -m unittest discover -s test/unit -v
+      - name: Install uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          version: '0.13.10'
+      - name: Install LXD and Rockcraft
+        run: |
+          sudo snap install lxd --channel=5.21/stable
+          sudo snap install rockcraft --classic
+          if ! sudo lxc storage show default; then
+            sudo lxd init --auto --storage-backend=dir
+          fi
+      - name: Run the pinned upgrade fixture
+        env:
+          CEPH_FROM_IMAGE: ${{ inputs.from_image }}
+          CEPH_TO_IMAGE: ${{ inputs.to_image }}
+          CEPH_ROTATE_CEPHX: ${{ inputs.rotate_cephx && 'true' || 'false' }}
+          CEPH_LOG_DIR: ${{ runner.temp }}/${{ env.REPORT_NAME }}
+        run: uvx --with tox-uv tox -e key-rotation
+      - name: Summarize the upgrade attempt
+        if: always()
+        env:
+          CEPH_LOG_DIR: ${{ runner.temp }}/${{ env.REPORT_NAME }}
+        run: |
+          {
+            echo '### Cephadm upgrade attempt'
+            if [[ -s "$CEPH_LOG_DIR/upgrade-result.json" ]]; then
+              echo '```json'
+              cat "$CEPH_LOG_DIR/upgrade-result.json"
+              echo '```'
+            else
+              echo 'The fixture did not record an image pair or result. See the job logs.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload redacted Robot reports and fixture diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cephadm-upgrade-rotation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/${{ env.REPORT_NAME }}
+          if-no-files-found: warn

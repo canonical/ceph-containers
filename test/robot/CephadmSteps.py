@@ -213,11 +213,8 @@ rm /mnt/smoke/probe
             r"check rate limiting|executing)\s*$", output[start:end], re.M)
         return stages[-1].strip() if stages else "before request dispatch"
 
-    @keyword("an authenticated S3 client creates a bucket over verified "
-             "HTTPS")
-    def s3_bucket(self):
+    def _deploy_rgw(self):
         c = self.cluster
-        self.resources.callback(c.remove_service, "rgw.smoke")
         spec = {"service_type": "rgw", "service_id": "smoke",
                 "placement": {"hosts": [c.nodes[2]]},
                 "config": {"debug_rgw": "2"},
@@ -227,10 +224,17 @@ rm /mnt/smoke/probe
         c.put(c.nodes[0], f"{WORK}/rgw.json", json.dumps(spec))
         c.ceph("orch", "apply", "-i", "/work/rgw.json", sensitive=True)
         c.service_ready("rgw.smoke")
+        return c.ceph("orch", "certmgr", "cert", "get", "cephadm_root_ca_cert")
+
+    @keyword("an authenticated S3 client creates a bucket over verified "
+             "HTTPS")
+    def s3_bucket(self):
+        c = self.cluster
+        self.resources.callback(c.remove_service, "rgw.smoke")
+        ca = self._deploy_rgw()
         daemon, = c.ceph_json("orch", "ps", "--service_name", "rgw.smoke")
         fsid = c.ceph_json("status")["fsid"]
         self.rgw_unit = f"ceph-{fsid}@{daemon['daemon_name']}.service"
-        ca = c.ceph("orch", "certmgr", "cert", "get", "cephadm_root_ca_cert")
         c.put(c.nodes[0], f"{WORK}/rgw-ca.pem", ca)
         user = json.loads(c.container(
             "radosgw-admin", "user", "create", "--uid", "smoke",
@@ -306,25 +310,29 @@ rm /mnt/smoke/probe
         self.cluster.node(self.cluster.nodes[2], "cmp", f"{WORK}/nfs-expected",
                           "/mnt/nfs-smoke/nfs-probe")
 
+    def _fixture_certificate(self, component, *, days=1):
+        c = self.cluster
+        names = ",".join(f"IP:{ip}" for ip in c.ips.values())
+        with TemporaryDirectory(prefix="ceph-fixture-tls-") as tmp:
+            cert, key = Path(tmp) / "certificate.pem", Path(tmp) / "key.pem"
+            c.cmd.run(["openssl", "req", "-x509", "-newkey", "rsa:2048",
+                       "-nodes", "-sha256", "-days", str(days), "-subj",
+                       f"/CN=Ceph {component} smoke", "-addext",
+                       f"subjectAltName={names}", "-keyout", str(key),
+                       "-out", str(cert)], sensitive=True)
+            key_pem = key.read_text()
+            c.cmd.secrets.update(key_pem.splitlines())
+            return cert.read_text(), key_pem
+
     @keyword("the dashboard has HTTPS enabled and a test user")
     def dashboard_user(self):
         c = self.cluster
         c.ceph("config", "set", "mgr", "mgr/dashboard/ssl", "true")
         c.ceph("mgr", "module", "enable", "dashboard")
-        # The Dashboard advertises a VM IP. Include all fixture VM IPs as
-        # SANs so verification also works if the active mgr changes.
-        names = ",".join(f"IP:{ip}" for ip in c.ips.values())
-        with TemporaryDirectory(prefix="ceph-dashboard-tls-") as tmp:
-            cert, key = Path(tmp) / "certificate.pem", Path(tmp) / "key.pem"
-            c.cmd.run(["openssl", "req", "-x509", "-newkey", "rsa:2048",
-                       "-nodes", "-sha256", "-days", "1", "-subj",
-                       "/CN=Ceph Dashboard smoke", "-addext",
-                       f"subjectAltName={names}", "-keyout", str(key),
-                       "-out", str(cert)], sensitive=True)
-            key_pem = key.read_text()
-            c.cmd.secrets.update(key_pem.splitlines())
-            c.put(c.nodes[0], f"{WORK}/dashboard.pem", cert.read_text())
-            c.put(c.nodes[0], f"{WORK}/dashboard.key", key_pem)
+        # The certificate covers any fixture manager that becomes active.
+        cert, key = self._fixture_certificate("Dashboard")
+        c.put(c.nodes[0], f"{WORK}/dashboard.pem", cert)
+        c.put(c.nodes[0], f"{WORK}/dashboard.key", key)
         c.ceph("dashboard", "set-ssl-certificate", "-i", "/work/dashboard.pem")
         c.ceph("dashboard", "set-ssl-certificate-key", "-i",
                "/work/dashboard.key", sensitive=True)

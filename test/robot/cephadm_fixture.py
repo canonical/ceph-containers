@@ -89,6 +89,21 @@ def osds_ready(status, count):
                ("num_osds", "num_up_osds", "num_in_osds"))
 
 
+def upgrade_cluster_healthy(status):
+    pgs = status["pgmap"]
+    clean_pgs = 0
+    clean_states = {"active", "clean"}
+    for row in pgs.get("pgs_by_state", []):
+        states = set(row["state_name"].split("+"))
+        if clean_states <= states <= (clean_states | {"scrubbing", "deep"}):
+            clean_pgs += row["count"]
+    return (status["health"]["status"] == "HEALTH_OK"
+            and len(status["quorum_names"]) == 3
+            and status["mgrmap"].get("available") is True
+            and osds_ready(status, 3) and pgs["num_pgs"] > 0
+            and clean_pgs == pgs["num_pgs"])
+
+
 def wait_for(label, probe, timeout=360, interval=5):
     deadline = time.monotonic() + timeout
     last_error = "not ready"
@@ -252,7 +267,8 @@ class Cluster:
                                 "sha256": digest.hexdigest()}
         return f"oci-archive:{self.rock}"
 
-    def mirror_candidate(self, source, tagged):
+    def mirror_candidate(self, source, destination=None, *,
+                         require_label=True):
         copy = ["rockcraft.skopeo", "--insecure-policy", "--override-arch",
                 "amd64", "copy", "--dest-tls-verify=false"]
         expected_digest = None
@@ -261,20 +277,27 @@ class Cluster:
             if not re.fullmatch(r"sha256:[0-9a-f]{64}", expected_digest):
                 raise RuntimeError("Registry source must include its digest")
             copy.append("--preserve-digests")
-        self.cmd.run([*copy, source, f"docker://{tagged}"], timeout=600,
+        if destination is None:
+            if expected_digest is None:
+                raise RuntimeError("A digest mirror needs a registry source")
+            registry = f"{self.ips[self.nodes[0]]}:5000"
+            destination = f"{registry}/canonical/ceph@{expected_digest}"
+        self.cmd.run([*copy, source, f"docker://{destination}"], timeout=600,
                      label="Copying the candidate to the fixture registry")
         image_info = json.loads(self.cmd.run([
             "rockcraft.skopeo", "inspect", "--no-tags", "--tls-verify=false",
-            f"docker://{tagged}"]))
-        if (image_info.get("Labels") or {}).get("ceph") != "True":
+            f"docker://{destination}"]))
+        if (require_label
+                and (image_info.get("Labels") or {}).get("ceph") != "True"):
             raise RuntimeError("Candidate lacks cephadm's ceph=True label")
         digest = image_info.get("Digest")
         if expected_digest is not None and digest != expected_digest:
             raise RuntimeError(f"Candidate mirror digest {digest!r} does not "
                                f"match source digest {expected_digest}")
-        return pinned_reference(tagged, digest or "")
+        return pinned_reference(destination, digest or "")
 
-    def provision(self):
+    def provision(self, source=None, *, guest_image="ubuntu:26.04",
+                  require_label=True):
         memory = int(next(
             line.split()[1]
             for line in Path("/proc/meminfo").read_text().splitlines()
@@ -283,8 +306,10 @@ class Cluster:
                        shutil.disk_usage("/var/snap/lxd/common").free,
                        os.access("/dev/kvm", os.R_OK | os.W_OK))
         # Resolve before creating VMs, and never re-read a mutable source tag.
-        with self.cmd.activity("Resolving the candidate image"):
-            source = self.resolve_source()
+        smoke = source is None
+        if smoke:
+            with self.cmd.activity("Resolving the candidate image"):
+                source = self.resolve_source()
         (self.output / "candidate.json").write_text(
             json.dumps(self.source_metadata, indent=2))
         self.lxc("network", "create", self.network, "ipv4.address=auto",
@@ -297,7 +322,7 @@ class Cluster:
             self.cmd.run(["iptables", "-I", "FORWARD", *rule])
             self.rules.append(rule)
         for index, name in enumerate(self.nodes):
-            self.lxc("init", "--vm", "ubuntu:26.04", name,
+            self.lxc("init", "--vm", guest_image, name,
                      "--network", self.network, "--storage", "default",
                      "-c", "limits.cpu=2", "-c", "limits.memory=6GiB",
                      "-d", "root,size=15GiB", timeout=600,
@@ -337,8 +362,9 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
                   timeout=300, label="Starting the fixture registry")
         wait_for("registry", lambda: self.node(
             seed, "curl", "-fsS", f"http://{registry}/v2/") == "{}")
-        tagged = f"{registry}/canonical/ceph:candidate"
-        self.image = self.mirror_candidate(source, tagged)
+        destination = f"{registry}/canonical/ceph:candidate" if smoke else None
+        self.image = self.mirror_candidate(source, destination,
+                                           require_label=require_label)
         (self.output / "candidate.json").write_text(json.dumps({
             **self.source_metadata, "image": self.image,
             "manifest_digest": self.image.rpartition("@")[2],
