@@ -117,6 +117,45 @@ class ReleaseWorkflowTests(unittest.TestCase):
         suite = load(Path(REGISTRY_TESTS).name)
         self.assertEqual(suite["permissions"], {"contents": "read"})
 
+    def test_manual_rehearsal_records_both_smokes_on_one_admission(self):
+        rehearsal = load("qualify_tentacle_beta.yaml")
+        self.assertEqual(rehearsal["on"], {"workflow_dispatch": ""})
+        jobs = rehearsal["jobs"]
+        self.assertEqual(set(jobs), {"resolve", "cephadm", "rook", "evidence"})
+        self.assertEqual(rehearsal["permissions"], {"contents": "read"})
+        for job in jobs.values():
+            perms = job.get("permissions", {})
+            self.assertTrue(all(perm == "read" for perm in perms.values()))
+        pin = next(step for step in jobs["resolve"]["steps"]
+                   if step.get("id") == "pin")
+        self.assertEqual(pin["run"],
+                         "python3 scripts/promote-tentacle-beta resolve")
+        self.assertEqual(jobs["resolve"]["outputs"]["image"],
+                         "${{ steps.pin.outputs.image }}")
+        for job, workflow in (("cephadm", "cephadm_feature_smoke.yaml"),
+                              ("rook", "rook_image_smoke.yaml")):
+            self.assertEqual(jobs[job]["needs"], "resolve")
+            self.assertEqual(jobs[job]["uses"],
+                             f"./.github/workflows/{workflow}")
+            self.assertEqual(jobs[job]["with"],
+                             {"image": "${{ needs.resolve.outputs.image }}"})
+            self.assertNotIn("if", jobs[job])  # Also runs on no-change.
+            self.assertEqual(load(workflow)["permissions"],
+                             {"contents": "read"})
+        evidence = jobs["evidence"]
+        self.assertEqual(set(evidence["needs"]),
+                         {"resolve", "cephadm", "rook"})
+        self.assertEqual(evidence["if"], "always()")
+        env = evidence["steps"][0]["env"]
+        self.assertEqual(env["SUBJECT"],
+                         "${{ toJSON(needs.resolve.outputs) }}")
+        for job in ("resolve", "cephadm", "rook"):
+            self.assertEqual(env[job.upper()],
+                             "${{ needs." + job + ".result }}")
+        upload = next(s for s in evidence["steps"] if "uses" in s)
+        self.assertTrue(upload["uses"].startswith("actions/upload-artifact@"))
+        self.assertEqual(upload["with"]["path"], "qualification.json")
+
 
 if __name__ == "__main__":
     unittest.main()
