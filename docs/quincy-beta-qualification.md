@@ -1,19 +1,24 @@
 # Quincy beta qualification (CEPH-2171)
 
-This is a read-only qualification rehearsal. It does not publish a beta tag or
-modify any registry tag, release, package source, or Jira issue. The candidate is
-exactly `ghcr.io/canonical/ceph@sha256:32442c4197931ddf4336c572632d33657c4ee5d18ed5a38240cd8db68ac1da2c`, the public linux/amd64 single-platform
-manifest for Quincy 17.2.9. [Release receipt](https://github.com/canonical/ceph-containers/releases/tag/rock/quincy/17.2.9/amd64/20261212T093654718Z) records [Edge run 48958125113](https://github.com/canonical/ceph-containers/actions/runs/48958125113/attempts/1), source 0bce2a5, package 17.2.9-0ubuntu0.22.04.4 and the inventory. PR #117 added the `ceph=True` label.
+This read-only qualification rehearsal does not publish a beta tag or modify
+any registry tag, release, package source, or Jira issue. The resolver samples
+`ghcr.io/canonical/ceph:quincy-edge` once and pins its public linux/amd64
+manifest digest. It selects a published Quincy inventory receipt for that digest
+and verifies the revision, release tag and source commit, installed package
+version, originating publisher run and attempt, successful publisher jobs and
+that attempt's digest-bearing logs. It validates the pinned and revision
+manifest bytes, image platform, version and `ceph=True` label.
 
-The resolver checks the immutable manifest bytes, linux/amd64 config, Quincy
-version and label, the published prerelease receipt, the successful publisher
-jobs, and the publisher's digest-bearing logs. It downloads the original
-publishing-run inventory artifact and compares each file byte for byte to its
-release asset, including each asset's GitHub SHA-256. The workflow passes this
-one digest to both tests. The `quincy-receipt-*` artifact contains the receipt,
-run and job metadata, and inventory checksums; the two client artifacts contain
-their own observations. Missing, expired or inconsistent evidence fails closed.
+The resolver downloads the original publishing-run inventory artifact and
+compares each file byte for byte to its release asset, including each asset's
+GitHub SHA-256. It also checks the installed `ceph-common` inventory against the
+receipt. Both client jobs receive the one pinned digest; the alias is never
+re-read for those jobs. The `quincy-receipt-*` artifact contains the selected
+subject, receipt, run, job and inventory-artifact metadata and inventory
+checksums. Missing, expired, ambiguous or inconsistent evidence fails closed.
 This does not rely on the independently built canary image.
+
+For example, the [17.2.9 release receipt](https://github.com/canonical/ceph-containers/releases/tag/rock/quincy/17.2.9/amd64/20261212T093654718Z) records [Edge run 48958125113](https://github.com/canonical/ceph-containers/actions/runs/48958125113/attempts/1) and digest `sha256:32442c4197931ddf4336c572632d33657c4ee5d18ed5a38240cd8db68ac1da2c`. This is historical context, not a fixed input to future qualifications.
 
 Cephadm uses three disposable LXD VMs and verifies core daemon image digests,
 quorum and OSD membership plus RBD, CephFS, RGW, NFS, Dashboard, metrics,
@@ -29,20 +34,27 @@ is compatibility evidence, not a high-availability or production test.
 
 Rook [v1.12 supported Quincy](https://rook.github.io/docs/rook/v1.12/Upgrade/ceph-upgrade/) and [Kubernetes v1.28](https://rook.github.io/docs/rook/v1.12/Getting-Started/Prerequisites/prerequisites/). According to Rook's [maintenance and support table](https://rook.github.io/docs/rook/latest-release/Getting-Started/maintenance-and-support/), no currently maintained Rook train covers Quincy. This historical pairing is therefore a compatibility check, not current upstream support. Project acceptance of the candidate and upstream support are separate decisions; a green workflow establishes only the tests described here.
 
-## Pre-merge dispatch
+## Pre-merge validation
 
-1. Once authorized to publish a temporary review branch, push this commit to a
-   branch in `canonical/ceph-containers` other than `stable/quincy`. Do not push
-   it to the release branch merely to test it. A `stable/quincy` push invokes
-   the existing publisher.
-2. From that branch's checkout, run `gh workflow run qualify_tentacle_beta.yaml --repo canonical/ceph-containers --ref <review-branch>`. The path is intentionally shared with the already registered default-branch workflow so GitHub accepts dispatch before this branch is merged; the selected ref supplies the Quincy workflow. Confirm the Actions run displays **Qualify Quincy beta candidate** and the intended commit SHA before interpreting results. The path name does not make this a Tentacle qualification. Dispatch availability depends on that workflow remaining registered on the default branch and access to the self-hosted runner.
+1. Once authorized, push the commit to a disposable branch named
+   `qualification/quincy/<identifier>` in `canonical/ceph-containers`, for
+   example `git push origin HEAD:refs/heads/qualification/quincy/<identifier>`.
+   This branch-only push triggers `qualify_quincy_beta.yaml` from the pushed
+   commit, even before the workflow is registered on the default branch. Do
+   not push to `stable/quincy` for testing: that invokes the publisher. The
+   disposable branch must be trusted because the Cephadm job uses a self-hosted
+   runner. No branch or workflow is pushed or run by this change.
+2. Inspect the **Qualify Quincy beta candidate** push run for the intended
+   commit SHA. The `workflow_dispatch` trigger can be used once GitHub has
+   registered this workflow on the default branch; before then, use the
+   branch-only push trigger. Runner access and Actions permissions are required.
 3. Wait for the complete run. Require `resolve`, `cephadm`, `rook`, and
    `evidence` to succeed. Inspect `qualification.json`, `quincy-receipt-*`,
    `cephadm-feature-smoke-*` (including `candidate.json` and Robot results),
    and `rook-image-smoke-*` (including running images, status and versions).
-   Confirm all references and the public/mirrored Cephadm digest match the pin.
-   Failed or skipped tests, missing artifacts, or a mismatched digest do not
-   qualify the candidate. Retain the Actions run URL and artifacts with the
-   acceptance record; artifact retention may expire.
+   Confirm all references and the public/mirrored Cephadm digest match the pin
+   recorded by the resolver. Failed or skipped tests, missing artifacts, or a
+   mismatched digest do not qualify the candidate. Retain the Actions run URL
+   and artifacts with the acceptance record; artifact retention may expire.
 
 The earlier [Cephadm trial 48958891940](https://github.com/canonical/ceph-containers/actions/runs/48958891940) is a separate diagnostic run against the labeled candidate, not the complete two-client qualification. Check its final result and artifact independently. It cannot substitute for the combined run. No workflow has been dispatched by this change.

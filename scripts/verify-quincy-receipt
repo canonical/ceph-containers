@@ -1,39 +1,181 @@
-#!/usr/bin/env bash
-# Read-only verification of the one admitted Quincy revision used by CEPH-2171.
-set -euo pipefail
-out=${1:?evidence directory required}
-repo=canonical/ceph-containers
-image=ghcr.io/canonical/ceph@sha256:32442c4197931ddf4336c572632d33657c4ee5d18ed5a38240cd8db68ac1da2c
-tag=rock/quincy/17.2.9/amd64/20261212T093654718Z
-revision=17.2.9-amd64-20261212T093654718Z
-run=48958125113
-sha=0bce2a5de7d085404891bf71e81dd247e32b48c1
-mkdir -p "$out/release" "$out/artifact"
-gh release view "$tag" --repo "$repo" --json tagName,isDraft,isPrerelease,body,assets,targetCommitish,url > "$out/release.json"
-jq -e --arg tag "$tag" --arg image "$image" --arg revision "$revision" --arg sha "$sha" --arg run "$run" '
-  .tagName == $tag and (.isDraft|not) and .isPrerelease and .targetCommitish == $sha and
-  (.body | contains("Pull by digest: `" + $image + "`")) and
-  (.body | contains("Image revision: `ghcr.io/canonical/ceph:" + $revision + "`")) and
-  (.body | contains("actions/runs/" + $run + "/attempts/1")) and
-  ([.assets[].name] | sort == ["kubectl.txt", "packages.tsv", "sbom.spdx.json"])' "$out/release.json" > /dev/null
-gh api "repos/$repo/actions/runs/$run" > "$out/run.json"
-jq -e --arg sha "$sha" '.status == "completed" and .conclusion == "success" and .event == "push" and .head_sha == $sha and .head_branch == "stable/quincy" and .path == ".github/workflows/publish_edge.yaml" and .run_attempt == 1' "$out/run.json" > /dev/null
-gh api "repos/$repo/actions/runs/$run/attempts/1/jobs?per_page=100" > "$out/jobs.json"
-jq -e '[.jobs[] | select(.name == "Stage and qualify a permanent Quincy revision" or .name == "admit" or .name == "publish_receipt") | select(.status == "completed" and .conclusion == "success")] | length == 3' "$out/jobs.json" > /dev/null
-gh run view "$run" --repo "$repo" --attempt 1 --log > "$out/publishing.log"
-grep -F "DIGEST: ${image##*@}" "$out/publishing.log" | grep -F 'Inventory the tested image' >/dev/null
-grep -F "DIGEST: ${image##*@}" "$out/publishing.log" | grep -F 'Prepare inventory release' >/dev/null
-gh release download "$tag" --repo "$repo" --dir "$out/release"
-gh run download "$run" --repo "$repo" --name "inventory-$revision" --dir "$out/artifact"
-for file in kubectl.txt packages.tsv sbom.spdx.json; do
-  test -s "$out/release/$file"
-  cmp "$out/release/$file" "$out/artifact/$file"
-  digest=$(sha256sum "$out/release/$file"); digest=sha256:${digest%% *}
-  jq -e --arg file "$file" --arg digest "$digest" '.assets[] | select(.name == $file and .state == "uploaded" and .digest == $digest)' "$out/release.json" > /dev/null
-done
-python3 test/scripts/rook_smoke.py image "$image" > "$out/version"
-[[ $(cat "$out/version") == 17.2.9 ]]
-printf '%s\n' "$image" > "$out/image"
-sha256sum "$out/release/"* > "$out/inventory-sha256.txt"
-# Keep the verification metadata and checksums, not duplicate 28MB inventories or logs.
-rm -rf "$out/release" "$out/artifact" "$out/publishing.log"
+#!/usr/bin/env python3
+"""Resolve one public Quincy edge manifest and verify its admission evidence."""
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from urllib.parse import quote
+
+REPO = "canonical/ceph-containers"
+IMAGE_REPO = "ghcr.io/canonical/ceph"
+DIGEST = r"sha256:[0-9a-f]{64}"
+VERSION = r"17\.2\.[0-9]+"
+STAMP = r"[0-9]{8}T[0-9]{9}Z"
+SHA = r"[0-9a-f]{40}"
+TAG = re.compile(rf"rock/quincy/(?P<version>{VERSION})/amd64/(?P<stamp>{STAMP})")
+RECEIPT = re.compile(
+    rf"^Image revision: `{re.escape(IMAGE_REPO)}:(?P<revision>(?P<version>{VERSION})-amd64-(?P<stamp>{STAMP}))`\n\n"
+    rf"Pull by digest: `{re.escape(IMAGE_REPO)}@(?P<digest>{DIGEST})`\n\n"
+    rf"Built on Ubuntu 22\.04 \(Jammy\) for `linux/amd64`; installed `ceph-common` version: `(?P<package>[^`\n]+)`\.\n\n"
+    rf"Source: \[(?P<source>{SHA})\]\(https://github\.com/{REPO}/commit/(?P=source)\) · "
+    rf"\[Qualification run\]\(https://github\.com/{REPO}/actions/runs/(?P<run>[1-9][0-9]*)/attempts/(?P<attempt>[1-9][0-9]*)\)\n\n"
+    r"Assets from the tested digest: SPDX SBOM, Ubuntu package inventory and kubectl binary/build metadata\.\n?$")
+MANIFEST_TYPES = {"application/vnd.oci.image.manifest.v1+json",
+                  "application/vnd.docker.distribution.manifest.v2+json"}
+FILES = {"sbom.spdx.json", "packages.tsv", "kubectl.txt"}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def command(*args, timeout=180):
+    return subprocess.run(args, check=True, capture_output=True, timeout=timeout).stdout
+
+
+def api(path, pages=False):
+    flags = ("--paginate", "--slurp") if pages else ()
+    return json.loads(command("gh", "api", *flags, f"repos/{REPO}/{path}"))
+
+
+def digest(data):
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def manifest(ref):
+    raw = command("crane", "manifest", ref)
+    require(json.loads(raw).get("mediaType") in MANIFEST_TYPES,
+            "expected a single-platform manifest")
+    return digest(raw)
+
+
+def find_receipt(releases, pinned):
+    matches = []
+    for release in releases:
+        body = release.get("body") or ""
+        if TAG.fullmatch(release.get("tag_name") or "") and f"Pull by digest: `{IMAGE_REPO}@{pinned}`" in body:
+            matches.append(release)
+    require(matches, "no Quincy receipt for pinned edge digest")
+    # Deterministic choice if repeat builds have identical manifests. Invalid or
+    # withdrawn earliest evidence fails closed instead of being skipped.
+    return min(matches, key=lambda r: r.get("published_at") or "")
+
+
+def verify_receipt(release, pinned):
+    match = RECEIPT.fullmatch(release.get("body") or "")
+    require(match is not None, "malformed Quincy receipt")
+    subject = match.groupdict()
+    require(subject["digest"] == pinned and
+            release.get("tag_name") == f"rock/quincy/{subject['version']}/amd64/{subject['stamp']}" and
+            release.get("target_commitish") == subject["source"] and
+            release.get("draft") is False and release.get("prerelease") is True and
+            release.get("author", {}).get("login") == "github-actions[bot]" and
+            re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", release.get("published_at") or ""),
+            "untrusted or inconsistent release receipt")
+    require(command("bash", "scripts/quincy-version", subject["package"]).decode().strip() == subject["version"],
+            "installed package version does not match receipt revision")
+    assets = release.get("assets", [])
+    require(len(assets) == len(FILES) and {a.get("name") for a in assets} == FILES and
+            all(a.get("state") == "uploaded" and a.get("size", 0) > 0 and
+                re.fullmatch(DIGEST, a.get("digest") or "") for a in assets),
+            "invalid release inventory assets")
+    return subject
+
+
+def verify_run(run, jobs, subject):
+    require(str(run.get("id")) == subject["run"] and str(run.get("run_attempt")) == subject["attempt"] and
+            run.get("path") == ".github/workflows/publish_edge.yaml" and
+            run.get("head_branch") == "stable/quincy" and run.get("head_sha") == subject["source"] and
+            run.get("event") in {"push", "workflow_dispatch"} and run.get("status") == "completed" and
+            run.get("conclusion") == "success" and
+            run.get("repository", {}).get("full_name") == REPO and
+            run.get("head_repository", {}).get("full_name") == REPO,
+            "untrusted publisher run or attempt")
+    names = {"Stage and qualify a permanent Quincy revision", "admit", "publish_receipt"}
+    selected = [j for j in jobs if j.get("name") in names]
+    require(len(selected) == len(names) and {j["name"] for j in selected} == names and
+            all(j.get("status") == "completed" and j.get("conclusion") == "success" for j in selected),
+            "publisher jobs did not all succeed in this attempt")
+
+
+def verify_logs(log, subject, artifact_id):
+    lines = log.splitlines()
+    for step in ("Inventory the tested image", "Prepare inventory release"):
+        require(any(step in line and f"DIGEST: {subject['digest']}" in line for line in lines),
+                f"missing digest in publisher {step} logs")
+    expected = f"Artifact inventory-{subject['revision']}.zip successfully finalized. Artifact ID {artifact_id}"
+    require(any("Hand inventory to the publisher" in line and expected in line for line in lines),
+            "publisher attempt did not upload the inventory artifact")
+
+
+def resolve(out):
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "image").unlink(missing_ok=True)
+    # Sample the moving alias once. Every subsequent registry read uses the
+    # resulting digest or the immutable revision recorded in the receipt.
+    pinned = manifest(f"{IMAGE_REPO}:quincy-edge")
+    pages = api("releases?per_page=100", pages=True)
+    release = find_receipt([r for page in pages for r in page], pinned)
+    subject = verify_receipt(release, pinned)
+    subject["image"] = f"{IMAGE_REPO}@{pinned}"
+    require(manifest(subject["image"]) == pinned, "digest manifest does not match alias snapshot")
+    require(manifest(f"{IMAGE_REPO}:{subject['revision']}") == pinned,
+            "revision manifest does not match alias snapshot")
+    config = json.loads(command("crane", "config", subject["image"]))
+    labels = config.get("config", {}).get("Labels") or {}
+    require(config.get("os") == "linux" and config.get("architecture") == "amd64" and
+            labels.get("ceph") == "True" and labels.get("org.opencontainers.image.version") == subject["version"],
+            "image is not labeled linux/amd64 Quincy matching receipt")
+    ref = api(f"git/ref/tags/{quote(release['tag_name'], safe='')}").get("object", {})
+    require(ref.get("type") == "commit" and ref.get("sha") == subject["source"],
+            "receipt tag does not point to publisher source")
+    run = api(f"actions/runs/{subject['run']}/attempts/{subject['attempt']}")
+    job_pages = api(f"actions/runs/{subject['run']}/attempts/{subject['attempt']}/jobs?per_page=100", pages=True)
+    jobs = [j for page in job_pages for j in page["jobs"]]
+    verify_run(run, jobs, subject)
+    artifact_pages = api(f"actions/runs/{subject['run']}/artifacts?per_page=100", pages=True)
+    artifacts = [a for page in artifact_pages for a in page["artifacts"]
+                 if a.get("name") == f"inventory-{subject['revision']}"]
+    require(len(artifacts) == 1 and artifacts[0].get("expired") is False and
+            str(artifacts[0].get("workflow_run", {}).get("id")) == subject["run"],
+            "missing or ambiguous publisher inventory artifact")
+    artifact = artifacts[0]
+    log = command("gh", "run", "view", subject["run"], "--repo", REPO,
+                  "--attempt", subject["attempt"], "--log").decode()
+    verify_logs(log, subject, artifact["id"])
+    with TemporaryDirectory(prefix="quincy-inventory-") as tmp:
+        release_dir, artifact_dir = Path(tmp) / "release", Path(tmp) / "artifact"
+        release_dir.mkdir()
+        artifact_dir.mkdir()
+        command("gh", "release", "download", release["tag_name"], "--repo", REPO, "--dir", str(release_dir))
+        command("gh", "run", "download", subject["run"], "--repo", REPO,
+                "--name", artifact["name"], "--dir", str(artifact_dir))
+        hashes = {}
+        for asset in release["assets"]:
+            name = asset["name"]
+            data = (release_dir / name).read_bytes()
+            require(data and len(data) == asset["size"] and data == (artifact_dir / name).read_bytes() and digest(data) == asset["digest"],
+                    f"inventory mismatch: {name}")
+            hashes[name] = digest(data)
+        rows = (release_dir / "packages.tsv").read_text().splitlines()
+        ceph = [line.split("\t") for line in rows if line.startswith("ceph-common\t")]
+        require(len(ceph) == 1 and len(ceph[0]) == 3 and ceph[0][1:] == [subject["package"], "amd64"],
+                "installed ceph-common inventory does not match receipt")
+    for name, value in (("subject.json", subject), ("release.json", release),
+                        ("run.json", run), ("jobs.json", jobs),
+                        ("artifact.json", artifact), ("inventory-sha256.json", hashes)):
+        (out / name).write_text(json.dumps(value, indent=2) + "\n")
+    (out / "image").write_text(subject["image"] + "\n")
+
+
+if __name__ == "__main__":
+    try:
+        if len(sys.argv) != 2:
+            raise ValueError("expected evidence directory")
+        resolve(Path(sys.argv[1]))
+    except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
+        sys.exit(f"Quincy admission verification failed: {error}")
