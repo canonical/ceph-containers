@@ -97,21 +97,28 @@ def fixture(version, stamp, hex_digit, source_digit, run, attempt):
     )
 
 
-def publisher_logs(case, artifact_id=777, *, admit_digest=None):
+def publisher_logs(case, artifact_id=777, *, admit_digest=None,
+                   downloaded_id=777):
     stage = "Stage and qualify a permanent Quincy revision"
     buffer = BytesIO()
     with ZipFile(buffer, "w") as archive:
-        archive.writestr(f"{stage}/9_Inventory the tested image.txt",
-                         f"2026-12-12T09:38:12Z   DIGEST: {case['pinned']}\n")
         archive.writestr(
-            "admit/5_Prepare inventory release, then update and verify "
-            "quincy-edge.txt",
-            f"2026-12-12T09:38:43Z   DIGEST: {admit_digest or case['pinned']}",
-        )
-        archive.writestr(
-            f"{stage}/10_Hand inventory to the publisher.txt",
+            f"2_{stage}.txt",
+            "##[group]Run set -euo pipefail\n"
+            'bash scripts/quincy-inventory "$REPO@$DIGEST"\n'
+            f"2026-12-12T09:38:12Z   DIGEST: {case['pinned']}\n"
+            "##[endgroup]\n##[group]Run actions/upload-artifact@v4\n"
+            "##[endgroup]\n"
             f"2026-12-12T09:38:34Z Artifact inventory-{case['revision']}.zip "
             f"successfully finalized. Artifact ID {artifact_id}\n",
+        )
+        archive.writestr(
+            "1_admit.txt",
+            "##[group]Run actions/download-artifact@v4\n"
+            f"  artifact-ids: {downloaded_id}\n##[endgroup]\n"
+            '##[group]Run bash scripts/admit-quincy-edge "inventory"\n'
+            f"  DIGEST: {admit_digest or case['pinned']}\n"
+            f"  REVISION: {case['revision']}\n##[endgroup]\n",
         )
     return buffer.getvalue()
 

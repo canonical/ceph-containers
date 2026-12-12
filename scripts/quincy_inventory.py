@@ -122,35 +122,55 @@ def verify_run(run, jobs, subject):
     )
 
 
-def step_log(archive, job, step):
-    pattern = re.compile(rf"{re.escape(job)}/[0-9]+_{re.escape(step)}\.txt")
+def job_log(archive, job):
+    pattern = re.compile(rf"[0-9]+_{re.escape(job)}\.txt")
     files = [f for f in archive.infolist() if pattern.fullmatch(f.filename)]
-    require(len(files) == 1, f"missing or ambiguous publisher step: {step}")
-    return archive.read(files[0]).decode("utf-8-sig").splitlines()
+    require(len(files) == 1, f"missing or ambiguous publisher job: {job}")
+    return archive.read(files[0]).decode("utf-8-sig")
+
+
+def run_step(log, command):
+    # GitHub can retain only the combined job logs. Locate the exact runner
+    # group so an unrelated command cannot supply the expected environment.
+    matches = []
+    for block in log.split("##[group]Run ")[1:]:
+        header, end, output = block.partition("##[endgroup]")
+        if end and command in header:
+            matches.append((header.splitlines(), output.splitlines()))
+    require(len(matches) == 1, f"missing or ambiguous step: {command}")
+    return matches[0]
 
 
 def verify_logs(data, subject, artifact_id):
-    # gh run view can omit step names. Use the named files from the exact
-    # attempt and never accept a matching digest from some other step.
     with ZipFile(BytesIO(data)) as archive:
-        for job, step in (
-            (STAGE, "Inventory the tested image"),
-            ("admit", "Prepare inventory release, then update and verify "
-             "quincy-edge"),
-        ):
-            lines = step_log(archive, job, step)
-            require(
-                any(line.endswith(f" DIGEST: {subject['digest']}")
-                    for line in lines),
-                f"missing digest in publisher {step} logs",
-            )
-        lines = step_log(archive, STAGE, "Hand inventory to the publisher")
-        expected = (f"Artifact inventory-{subject['revision']}.zip "
-                    f"successfully finalized. Artifact ID {artifact_id}")
+        stage = job_log(archive, STAGE)
+        admit = job_log(archive, "admit")
+    inventory, _ = run_step(stage, "bash scripts/quincy-inventory ")
+    admission, _ = run_step(admit, "bash scripts/admit-quincy-edge ")
+    for header in (inventory, admission):
         require(
-            any(line.endswith(expected) for line in lines),
-            "publisher attempt did not upload the inventory artifact",
+            any(line.endswith(f" DIGEST: {subject['digest']}")
+                for line in header),
+            "missing digest in publisher step",
         )
+    require(
+        any(line.endswith(f" REVISION: {subject['revision']}")
+            for line in admission),
+        "publisher admitted another revision",
+    )
+    _, upload = run_step(stage, "actions/upload-artifact@")
+    expected = (f"Artifact inventory-{subject['revision']}.zip "
+                f"successfully finalized. Artifact ID {artifact_id}")
+    require(
+        any(line.endswith(expected) for line in upload),
+        "publisher attempt did not upload the inventory artifact",
+    )
+    download, _ = run_step(admit, "actions/download-artifact@")
+    require(
+        any(line.endswith(f" artifact-ids: {artifact_id}")
+            for line in download),
+        "publisher did not use the verified inventory artifact",
+    )
 
 
 def verify_publisher(api, subject):

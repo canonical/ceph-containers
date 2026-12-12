@@ -89,6 +89,17 @@ class ReceiptTests(ReceiptFixture, unittest.TestCase):
         log = publisher_logs(self.case, admit_digest="sha256:" + "e" * 64)
         with self.assertRaisesRegex(ValueError, "missing digest"):
             resolver.verify_logs(log, subject, 777)
+        log = publisher_logs(self.case, downloaded_id=778)
+        with self.assertRaisesRegex(ValueError, "did not use"):
+            resolver.verify_logs(log, subject, 777)
+
+    def test_other_steps_cannot_supply_the_expected_digest(self):
+        header, _ = resolver.run_step(
+            "##[group]Run inventory\n##[endgroup]\n"
+            "##[group]Run unrelated\n  DIGEST: abc\n##[endgroup]\n",
+            "inventory",
+        )
+        self.assertEqual(header, ["inventory"])
 
     def test_publisher_failure_and_receipt_tag_mismatch_are_rejected(self):
         self.case["jobs"][1]["conclusion"] = "failure"
