@@ -1,0 +1,88 @@
+name: Promote Tentacle amd64 edge to beta
+
+on:
+  schedule:
+    - cron: '17 */6 * * *' # UTC; off the top of the hour
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  promotion-registry-tests:
+    if: >-
+      github.repository == 'canonical/ceph-containers' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/tentacle_promotion_registry_tests.yaml
+
+  resolve:
+    needs: promotion-registry-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      state: ${{ steps.pin.outputs.state }}
+      image: ${{ steps.pin.outputs.image }}
+      revision: ${{ steps.pin.outputs.revision }}
+      digest: ${{ steps.pin.outputs.digest }}
+      source: ${{ steps.pin.outputs.source }}
+      edge_run: ${{ steps.pin.outputs.edge_run }}
+      previous: ${{ steps.pin.outputs.previous }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-crane
+      - name: Pin the public edge revision and check beta
+        id: pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/promote-tentacle-beta resolve
+
+  qualify:
+    needs: resolve
+    if: needs.resolve.outputs.state == 'qualify'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/cephadm_feature_smoke.yaml
+    with:
+      image: ${{ needs.resolve.outputs.image }}
+
+  publish:
+    needs: [resolve, qualify]
+    if: >-
+      github.repository == 'canonical/ceph-containers' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      needs.resolve.outputs.state == 'qualify' && needs.qualify.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: ceph-tentacle-beta-writer
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-crane
+      - uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef # v3.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish and verify only the two Tentacle beta aliases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ needs.resolve.outputs.revision }}
+          DIGEST: ${{ needs.resolve.outputs.digest }}
+          SOURCE: ${{ needs.resolve.outputs.source }}
+          EDGE_RUN: ${{ needs.resolve.outputs.edge_run }}
+          PREVIOUS: ${{ needs.resolve.outputs.previous }}
+          SMOKE_RESULT: ${{ needs.qualify.result }}
+        run: python3 scripts/promote-tentacle-beta publish

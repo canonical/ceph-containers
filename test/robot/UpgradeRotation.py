@@ -10,9 +10,10 @@ from robot.api.deco import keyword, library
 
 from CephadmSteps import CephadmSteps
 from cephadm_fixture import (Cluster, GIB, WORK, daemons_ready,
-                             image_reference, osds_ready, wait_for)
-from rotation_images import (CANONICAL, SERIES, baseline_reference,
-                             point_release, resolve_upgrade_image)
+                             upgrade_cluster_healthy, wait_for)
+from rotation_images import (ceph_version, check_upgrade_path,
+                             inspect_upgrade_image, source_guest,
+                             upgrade_reference)
 
 
 CORE = {"mon": 3, "mgr": 2, "osd": 3}
@@ -20,14 +21,6 @@ WORKLOADS = {"mds": 1, "rgw": 1, "nfs": 1, "iscsi": 1,
              "rbd-mirror": 2, "cephfs-mirror": 1}
 CLIENT_DAEMONS = set(WORKLOADS) - {"mds"} | {"crash", "ceph-exporter"}
 UPGRADE_TIMEOUT = 2700
-BOOTSTRAP_GUESTS = {"squid": "ubuntu:24.04", "tentacle": "ubuntu:26.04"}
-
-
-def guest_image_for(version, series=None):
-    detected = point_release(version)
-    if detected:
-        series = SERIES.get(detected[0], series)
-    return BOOTSTRAP_GUESTS.get(series, "ubuntu:26.04")
 
 
 def entity_for(row):
@@ -44,11 +37,25 @@ def entity_for(row):
 
 @library(scope="SUITE", auto_keywords=False)
 class UpgradeRotation(CephadmSteps):
+    def __init__(self):
+        super().__init__()
+        self.result = None
+        self.fsid = None
+
     @keyword("Provision From Image")
-    def provision_from(self, from_image, to_image, output):
-        if from_image:
-            image_reference(from_image)
-        image_reference(to_image)
+    def provision_from(self, from_image, to_image, output, rotate):
+        if rotate not in {"true", "false"}:
+            raise ValueError("CEPH_ROTATE_CEPHX must be true or false")
+        source, target = map(upgrade_reference, (from_image, to_image))
+        self.result = {
+            "source": source, "target": target, "platform": "linux/amd64",
+            "upgrade": "not_run", "rotation": "not_run",
+            "rotation_requested": rotate == "true", "suite": "running",
+        }
+        self.result_path = Path(output) / "upgrade-result.json"
+        self._write_result()
+        if source.rpartition("@")[2] == target.rpartition("@")[2]:
+            raise ValueError("Source and target digests must differ")
         if os.geteuid() != 0:
             raise RuntimeError("The live LXD fixture needs sudo")
         meminfo = Path("/proc/meminfo").read_text().splitlines()
@@ -56,34 +63,30 @@ class UpgradeRotation(CephadmSteps):
                              if line.startswith("MemAvailable:"))) * 1024
         if available < 20 * GIB:
             raise RuntimeError("The three-VM lab needs 20 GiB available RAM")
-        # Resolve both images before touching LXD. Explicit pairs are passed
-        # through to Cephadm without the automatic selection constraints.
-        target = Cluster(None, Path(output), image=to_image)
-        self.target_source = resolve_upgrade_image(target)
-        target_version = target.source_metadata.get("source_version")
-        selected_by = "explicit"
-        if not from_image:
-            from_image, selected_by = self._automatic_baseline(
-                target, target_version)
-        self.cluster = Cluster(None, Path(output), image=from_image,
-                               require_label=False, progress=logger.console)
-        source = resolve_upgrade_image(self.cluster)
-        meta = self.cluster.source_metadata
-        source_version = meta.get("source_version")
-        if selected_by != "explicit":
-            start = point_release(source_version)
-            end = point_release(target_version)
-            if not start or not end or start[:2] != end[:2] or start >= end:
-                raise RuntimeError("Resolved baseline is not an older point "
-                                   "release in the candidate series")
-        meta["selected_by"] = selected_by
-        guest = guest_image_for(source_version, meta.get("source_series"))
-        self.cluster.guest_image = guest
-        logger.console(f"[fixture] {selected_by}: {source}; guest {guest}")
-        self.cluster.provision(source=source)
-        self.provisioned = True
-        c = self.cluster
+        c = self.cluster = Cluster(None, Path(output), progress=logger.console)
+        with c.cmd.activity("Inspecting both pinned platform manifests"):
+            source_labels = inspect_upgrade_image(c.cmd, source,
+                                                  require_label=False)
+            inspect_upgrade_image(c.cmd, target, require_label=True)
+        guest = source_guest(source_labels)
+        c.source_metadata = {"source_image": source, "platform": "linux/amd64",
+                             "guest_image": guest}
+        logger.console(f"[upgrade] {source} -> {target}; guest {guest}")
+        c.provision(f"docker://{source}", guest_image=guest,
+                    require_label=False)
         self.fsid = c.ceph_json("status")["fsid"]
+        self.result["fsid"] = self.fsid
+        self.result["source_version"] = ceph_version(c.ceph("--version"))
+        self.target_image = c.mirror_candidate(f"docker://{target}")
+        version = c.node(c.nodes[0], "docker", "run", "--rm",
+                         "--network=none", "--entrypoint", "ceph",
+                         self.target_image, "--version",
+                         timeout=600, label="Reading the target Ceph version")
+        self.result["target_version"] = ceph_version(version)
+        self._write_result()
+        check_upgrade_path(self.result["source_version"],
+                           self.result["target_version"])
+        self.provisioned = True
         self.clients = {"rbd": "client.rotation-rbd",
                         "cephfs": "client.rotation-cephfs"}
         self.rotation = []
@@ -91,21 +94,39 @@ class UpgradeRotation(CephadmSteps):
         self.test_id = uuid.uuid4().hex[:12]
         self.start_scenario()
 
-    def _automatic_baseline(self, target, target_version):
-        point = point_release(target_version)
-        if not point or point[0] not in SERIES:
-            raise RuntimeError("Unknown candidate series; set from_image")
-        raw = target.cmd.run(["rockcraft.skopeo", "list-tags", "--retry-times",
-                              "3", f"docker://{CANONICAL}"])
-        tags = json.loads(raw)["Tags"]
-        alias = SERIES[point[0]]
-        alias_version = None
-        if alias in tags:
-            stable = Cluster(None, target.output, image=f"{CANONICAL}:{alias}",
-                             require_label=False)
-            resolve_upgrade_image(stable)
-            alias_version = stable.source_metadata.get("source_version")
-        return baseline_reference(target_version, tags, alias_version)
+    def _write_result(self):
+        pending = self.result_path.with_suffix(".tmp")
+        pending.write_text(json.dumps(self.result, indent=2) + "\n")
+        pending.replace(self.result_path)
+
+    @keyword("Finalize Upgrade")
+    def finish_upgrade(self, status):
+        try:
+            if status == "FAIL" and self.fsid:
+                c = self.cluster
+                for name in c.instances:
+                    unit = f"ceph-{self.fsid}@mon.{name}.service"
+                    try:
+                        c.node(name, "journalctl", "--no-pager", "-u", unit,
+                               "-n", "300", timeout=30)
+                    except RuntimeError:
+                        # Commands already logs the redacted diagnostics.
+                        pass
+        finally:
+            try:
+                super().finish(status)
+            except Exception:
+                status = "FAIL"
+                raise
+            finally:
+                if self.result is not None:
+                    for phase in ("upgrade", "rotation"):
+                        if self.result[phase] == "running":
+                            self.result[phase] = "failed"
+                    self.result["suite"] = ("passed" if status == "PASS"
+                                            else "failed")
+                    self._write_result()
+                    logger.console("[upgrade] " + json.dumps(self.result))
 
     def _ceph_private(self, *args):
         return self.cluster.ceph(*args, sensitive=True)
@@ -193,36 +214,37 @@ cmp -n "$size" /root/ceph-feature-smoke/payload \
     def _converged(self, required):
         c = self.cluster
         rows = self._rows()
-        if {row["daemon_name"] for row in rows} != required:
+        if (len(rows) != len(required)
+                or {row["daemon_name"] for row in rows} != required):
             return False
-        return all(row.get("status_desc") == "running" and
-                   c.image in (row.get("container_image_digests") or [])
-                   for row in rows)
+        return daemons_ready(rows, len(required), c.image)
 
     def _settle(self):
         c = self.cluster
-        self.monitor_quorum()
         self.manager_available()
 
         def clean():
             status = c.ceph_json("status")
-            pgs = status["pgmap"]
-            rows = pgs.get("pgs_by_state", [])
-            return (osds_ready(status, 3) and pgs["num_pgs"] > 0
-                    and sum(row["count"] for row in rows
-                            if {"active", "clean"} <= set(
-                                row["state_name"].split("+"))
-                            and set(row["state_name"].split("+")) <= {
-                                "active", "clean", "scrubbing", "deep"})
-                    == pgs["num_pgs"])
+            if status["fsid"] != self.fsid:
+                raise ValueError("Cluster FSID changed during qualification")
+            if not upgrade_cluster_healthy(status):
+                checks = ", ".join(sorted(status["health"].get("checks", {})))
+                raise RuntimeError(f"{status['health']['status']}: {checks}; "
+                                   "expected full quorum, three OSDs up/in "
+                                   "and all PGs active+clean")
+            hosts = c.ceph_json("orch", "host", "ls")
+            return (len(hosts) == 3 and {host["hostname"] for host in hosts
+                    if host.get("status") == ""} == set(c.nodes))
 
-        wait_for("all OSDs up/in and all PGs active+clean", clean, timeout=600)
+        wait_for("HEALTH_OK and all three hosts online", clean, timeout=600)
 
     def _deploy_rgw(self):
         # Explicit PEM works on Squid, which predates this fixture's
         # Tentacle certmgr interface. Keep TLS and endpoint checks enabled.
         c = self.cluster
-        cert, key = self._fixture_certificate("RGW")
+        # Squid's explicit certificate is imported by Tentacle certmgr.
+        # Keep it outside that release's expiration warning window.
+        cert, key = self._fixture_certificate("RGW", days=90)
         spec = {"service_type": "rgw", "service_id": "smoke",
                 "placement": {"hosts": [c.nodes[2]]},
                 "config": {"debug_rgw": "2"},
@@ -243,6 +265,7 @@ cmp -n "$size" /root/ceph-feature-smoke/payload \
     def baseline(self):
         c = self.cluster
         self._settle()
+        c.put(c.nodes[0], f"{WORK}/payload", f"upgrade-{self.test_id}\n")
         self.rbd_pool()
         self.filesystem()
         self._ceph_private("auth", "get-or-create", self.clients["rbd"],
@@ -260,6 +283,7 @@ cmp -n "$size" /root/ceph-feature-smoke/payload \
         self.upload_s3()
         self.nfs_export()
         self.write_nfs()
+        c.node(c.nodes[2], "sync", "/mnt/nfs-smoke/nfs-probe")
         self.dashboard_user()
         self.enable_prometheus()
         self.rbd_mirror_pool()
@@ -274,34 +298,50 @@ cmp -n "$size" /root/ceph-feature-smoke/payload \
                      daemons_ready([row for row in self._rows()
                                     if row["daemon_type"] == s], n, c.image))
         self.baseline_daemons = {row["daemon_name"] for row in self._rows()}
+        wait_for("all baseline daemons on the source image", lambda:
+                 self._converged(self.baseline_daemons), timeout=600)
         self._validate()
+        self.result["source_health"] = "HEALTH_OK"
+        self._write_result()
 
     @keyword("Cephadm upgrades the cluster to the candidate image")
     def upgrade(self):
         c = self.cluster
-        target = c.stage_image(self.target_source, "upgrade")
-        (c.output / "upgrade-images.json").write_text(json.dumps({
-            "from": c.image, "to": target, "remote_target": self.target_source,
-            "fsid": self.fsid}, indent=2))
-        c.ceph("orch", "upgrade", "start", "--image", target)
+        self._settle()
+        self.result["upgrade"] = "running"
+        self._write_result()
+        c.ceph("orch", "upgrade", "start", "--image", self.target_image)
+        status_path = c.output / "upgrade-status.json"
 
         def complete():
             status = c.ceph_json("orch", "upgrade", "status")
+            status_path.write_text(json.dumps(status, indent=2) + "\n")
             if status.get("is_paused"):
                 # wait_for retries transient command errors, not a paused
                 # upgrade requiring an operator decision.
-                raise ValueError("Cephadm paused the upgrade")
+                message = status.get("message", "")
+                raise ValueError(f"Cephadm paused the upgrade: {message}")
             return status.get("in_progress") is False
 
         with c.cmd.activity("Waiting for the Cephadm rolling upgrade"):
             wait_for("Cephadm upgrade completion", complete,
                      timeout=UPGRADE_TIMEOUT, interval=15)
-        c.image = target
+        c.image = self.target_image
         with c.cmd.activity("Checking every daemon uses the candidate digest"):
             wait_for("all baseline daemons on the candidate image", lambda:
                      self._converged(self.baseline_daemons), timeout=600)
-        if c.ceph_json("status")["fsid"] != self.fsid:
-            raise RuntimeError("Cluster identity changed during upgrade")
+        self._settle()
+
+    @keyword("Record Upgrade Result")
+    def record_upgrade(self):
+        self.result["upgrade"] = "passed"
+        self.result["target_health"] = "HEALTH_OK"
+        self._write_result()
+
+    @keyword("Prepare Rotation Inventory")
+    def prepare_rotation_inventory(self):
+        self.result["rotation"] = "running"
+        self._write_result()
         self.expected = {entity_for(row) for row in self._rows()}
         self.expected.update(self.clients.values())
         export = json.loads(self._ceph_private("nfs", "export", "get", "smoke",
@@ -360,6 +400,7 @@ cmp -n "$size" /root/ceph-feature-smoke/payload \
                    f"{WORK}/rotation-s3-out")
         finally:
             self._s3("DELETE", url)
+        self._settle()
 
     def _verify_fresh_nfs_write(self, name):
         c = self.cluster
@@ -449,7 +490,7 @@ cmp -n "$size" /root/ceph-feature-smoke/payload \
     def _verify_mirror_key(self, row, entity):
         c = self.cluster
         directory = f"/var/lib/ceph/{self.fsid}/{row['daemon_name']}"
-        # Connect with the actual installed keyring, not client.admin."
+        # Connect with the actual installed keyring.
         c.node(row["hostname"], "docker", "run", "--rm", "--network=host",
                "-v", f"{directory}:/daemon:ro", "--entrypoint", "python3",
                c.image, "-c", '''
@@ -512,3 +553,5 @@ finally:
                 or len(self.rotation) != len(self.expected)):
             missing = ", ".join(sorted(self.expected - set(self.rotation)))
             raise RuntimeError(f"Rotation inventory mismatch: {missing}")
+        self.result["rotation"] = "passed"
+        self._write_result()

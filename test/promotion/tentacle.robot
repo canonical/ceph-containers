@@ -1,0 +1,167 @@
+*** Settings ***
+Documentation       Test the production promotion helpers against a disposable local OCI registry.
+...                 A and B are digests of two fixture images. Smoke outcomes and GitHub
+...                 records are simulated; assertions read the actual registry tags.
+Resource            registry.resource
+Library             BetaFixture.py
+Suite Setup         Start Disposable Registry
+Suite Teardown      Stop Disposable Registry
+Test Setup          Prepare Beta Promotion
+
+*** Test Cases ***
+Beta Promotes The Tested Digest Even If Edge Advances
+    Given Revision Is Admitted To Edge    ${REV_A}    ${A}
+    When A Tick Is Resolved
+    And Revision Is Admitted To Edge    ${REV_B}    ${B}
+    And Publication Is Attempted    success
+    Then The Tick Should Test    ${REV_A}    ${A}
+    And Both Beta Aliases Should Resolve To    ${A}
+    And Both Edge Aliases Should Resolve To    ${B}
+    And Both Revision Tags Should Retain Their Digests
+    And Other Release Tags Should Still Resolve To    ${B}
+    And Only Beta Aliases Were Written
+
+Failed Smoke Does Not Publish
+    Given Revision Is Admitted To Edge    ${REV_A}    ${A}
+    And Both Beta Aliases Point To    ${A}
+    And Revision Is Admitted To Edge    ${REV_B}    ${B}
+    When A Tick Is Resolved
+    Then Publication Should Fail    smoke did not succeed    failure
+    And No Beta Writes Were Attempted
+    And Both Beta Aliases Should Resolve To    ${A}
+
+An Already Admitted Digest Does Not Start Qualification
+    Given Revision Is Admitted To Edge    ${REV_A}    ${A}
+    And Both Beta Aliases Point To    ${A}
+    When A Tick Is Resolved
+    Then The Tick Should Be No Change
+    And No Beta Writes Were Attempted
+    And Both Beta Aliases Should Resolve To    ${A}
+
+An In-Flight Older Tick Cannot Rewind Beta
+    Given Revision Is Admitted To Edge    ${REV_A}    ${A}
+    When A Tick Is Resolved
+    And Revision Is Admitted To Edge    ${REV_B}    ${B}
+    And A Fresh Tick Completes Successfully
+    Then Publication Should Fail    beta changed since resolution    success
+    And Both Beta Aliases Should Resolve To    ${B}
+
+An Older Edge Admission Cannot Rewind Beta
+    Given Revision Is Admitted To Edge    ${REV_A}    ${A}
+    And Revision Is Admitted To Edge    ${REV_B}    ${B}
+    And Both Beta Aliases Point To    ${B}
+    And Both Edge Aliases Point To    ${A}
+    Then Resolution Should Fail    beta is not older than the sampled edge admission
+
+Retrying The Original Run Repairs A Partial Publication
+    Given Revision Is Admitted To Edge    ${REV_A}    ${A}
+    And Both Beta Aliases Point To    ${A}
+    And Revision Is Admitted To Edge    ${REV_B}    ${B}
+    When A Tick Is Resolved
+    And The Second Beta Write Fails
+    Then Publication Should Fail    injected registry failure    success
+    And Tag Should Resolve To    tentacle-beta-amd64    ${B}
+    And Tag Should Resolve To    tentacle-beta    ${A}
+    And Resolution Should Fail    beta aliases disagree
+    When Publication Is Attempted    success
+    Then Both Beta Aliases Should Resolve To    ${B}
+    And Publication Is Attempted    success
+
+A Mismatch After Publication Fails Verification
+    Given Revision Is Admitted To Edge    ${REV_A}    ${A}
+    When A Tick Is Resolved
+    And The Second Write Leaves The Wrong Manifest    ${B}
+    Then Publication Should Fail    post-write verification    success
+    And Tag Should Resolve To    tentacle-beta    ${B}
+
+Edge Without A Published Receipt Is Rejected
+    Given Both Edge Aliases Point To    ${A}
+    Then Resolution Should Fail    no published edge receipt
+    And Beta Aliases Should Not Exist
+
+Edge Aliases With Different Digests Are Rejected
+    Given Revision Is Admitted To Edge    ${REV_A}    ${A}
+    And Publish Tested Digest    ${B}    tentacle-edge
+    Then Resolution Should Fail    edge aliases disagree
+    And Beta Aliases Should Not Exist
+
+A Receipt From An Untrusted Ref Fails Closed
+    Given Revision Is Admitted To Edge    ${REV_A}    ${A}
+    And The Edge Run Was On An Untrusted Ref
+    Then Resolution Should Fail    untrusted edge workflow run
+    And Beta Aliases Should Not Exist
+
+A Wrong Architecture Fails Closed
+    Given An Arm64 Revision Is Admitted To Edge    ${REV_A}
+    Then Resolution Should Fail    not a linux/amd64 Tentacle image
+    And Beta Aliases Should Not Exist
+
+A Reassigned Revision Cannot Be Published
+    Given Revision Is Admitted To Edge    ${REV_A}    ${A}
+    When A Tick Is Resolved
+    And Publish Tested Digest    ${B}    ${REV_A}
+    Then Publication Should Fail    revision digest no longer matches    success
+    And Beta Aliases Should Not Exist
+
+A Registry Error Is Not A Missing Beta Alias
+    Given Revision Is Admitted To Edge    ${REV_A}    ${A}
+    And Beta Registry Reads Return An Error
+    Then Resolution Should Fail    registry denied the request
+
+*** Keywords ***
+Prepare Beta Promotion
+    Stage Two Revisions
+    Configure Beta Fixture    ${REPO}
+
+Revision Is Admitted To Edge
+    [Arguments]    ${revision}    ${digest}
+    Both Edge Aliases Point To    ${digest}
+    Add Edge Receipt    ${revision}    ${digest}
+
+An Arm64 Revision Is Admitted To Edge
+    [Arguments]    ${revision}
+    Run Checked    crane    mutate    ${REPO}:${revision}    --set-platform    linux/arm64    -t    ${REPO}:${revision}
+    ${digest}=    Resolve Tag    ${revision}
+    Revision Is Admitted To Edge    ${revision}    ${digest}
+
+Both Edge Aliases Point To
+    [Arguments]    ${digest}
+    Publish Tested Digest    ${digest}    tentacle-edge-amd64
+    Publish Tested Digest    ${digest}    tentacle-edge
+
+Both Beta Aliases Point To
+    [Arguments]    ${digest}
+    Publish Tested Digest    ${digest}    tentacle-beta-amd64
+    Publish Tested Digest    ${digest}    tentacle-beta
+
+Both Beta Aliases Should Resolve To
+    [Arguments]    ${digest}
+    Tag Should Resolve To    tentacle-beta-amd64    ${digest}
+    Tag Should Resolve To    tentacle-beta    ${digest}
+
+Both Edge Aliases Should Resolve To
+    [Arguments]    ${digest}
+    Tag Should Resolve To    tentacle-edge-amd64    ${digest}
+    Tag Should Resolve To    tentacle-edge    ${digest}
+
+Both Revision Tags Should Retain Their Digests
+    Tag Should Resolve To    ${REV_A}    ${A}
+    Tag Should Resolve To    ${REV_B}    ${B}
+
+Other Release Tags Should Still Resolve To
+    [Arguments]    ${digest}
+    FOR    ${tag}    IN    @{UNRELATED_RELEASE_TAGS}
+        Tag Should Resolve To    ${tag}    ${digest}
+    END
+
+Beta Aliases Should Not Exist
+    ${tags}=    Run Checked    crane    ls    ${REPO}
+    Should Not Contain    ${tags}    tentacle-beta
+
+Resolution Should Fail
+    [Arguments]    ${reason}
+    Run Keyword And Expect Error    *${reason}*    Resolve Tick
+
+Publication Should Fail
+    [Arguments]    ${reason}    ${result}
+    Run Keyword And Expect Error    *${reason}*    Publication Is Attempted    ${result}

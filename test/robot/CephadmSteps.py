@@ -310,13 +310,13 @@ rm /mnt/smoke/probe
         self.cluster.node(self.cluster.nodes[2], "cmp", f"{WORK}/nfs-expected",
                           "/mnt/nfs-smoke/nfs-probe")
 
-    def _fixture_certificate(self, component):
+    def _fixture_certificate(self, component, *, days=1):
         c = self.cluster
         names = ",".join(f"IP:{ip}" for ip in c.ips.values())
         with TemporaryDirectory(prefix="ceph-fixture-tls-") as tmp:
             cert, key = Path(tmp) / "certificate.pem", Path(tmp) / "key.pem"
             c.cmd.run(["openssl", "req", "-x509", "-newkey", "rsa:2048",
-                       "-nodes", "-sha256", "-days", "1", "-subj",
+                       "-nodes", "-sha256", "-days", str(days), "-subj",
                        f"/CN=Ceph {component} smoke", "-addext",
                        f"subjectAltName={names}", "-keyout", str(key),
                        "-out", str(cert)], sensitive=True)

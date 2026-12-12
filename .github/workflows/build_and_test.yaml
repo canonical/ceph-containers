@@ -17,35 +17,12 @@ defaults:
     shell: bash --noprofile --norc -eo pipefail -x {0}
 
 jobs:
-  # The new rotation workflow cannot be dispatched before it lands on main.
-  cephadm-pr106-rotation:
-    if: >-
-      github.event_name == 'workflow_dispatch' &&
-      github.repository == 'canonical/ceph-containers' &&
-      github.ref == 'refs/heads/test/cephadm-upgrade-rotation-validation'
+  promotion-registry-tests:
     permissions:
       contents: read
-    uses: ./.github/workflows/cephadm_upgrade_rotation.yaml
-    with:
-      to_image: ghcr.io/canonical/ceph@sha256:0db0739cc5aaf0b1f1af9203666edc0a36843e1752c3b3986b666714957f8af3
-
-  # Temporary pre-merge route retained from PR #104.
-  cephadm-pr104-smoke:
-    if: >-
-      github.event_name == 'workflow_dispatch' &&
-      github.repository == 'canonical/ceph-containers' &&
-      github.ref == 'refs/heads/test/cephadm-feature-smoke'
-    permissions:
-      contents: read
-    uses: ./.github/workflows/cephadm_feature_smoke.yaml
-    with:
-      image: ghcr.io/canonical/ceph@sha256:b97af2191cfb61ab931c10a68214a2a0377d37101ce5cee827c36f8fe27256e5
+    uses: ./.github/workflows/tentacle_promotion_registry_tests.yaml
 
   build-rock:
-    if: >-
-      github.event_name != 'workflow_dispatch' ||
-      (github.ref != 'refs/heads/test/cephadm-feature-smoke' &&
-       github.ref != 'refs/heads/test/cephadm-upgrade-rotation-validation')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -73,10 +50,6 @@ jobs:
           path: ${{ steps.rockcraft.outputs.rock }} 
 
   flake8-lint:
-    if: >-
-      github.event_name != 'workflow_dispatch' ||
-      (github.ref != 'refs/heads/test/cephadm-feature-smoke' &&
-       github.ref != 'refs/heads/test/cephadm-upgrade-rotation-validation')
     runs-on: ubuntu-latest
     name: Lint
     steps:
@@ -158,7 +131,7 @@ jobs:
           ./test/scripts/cephadm_helper.sh runOnHost cephadm0 wait_num_objs osd 3 
 
   RookTest:
-    needs: build-rock
+    needs: [build-rock, flake8-lint]
     # Minikube action only works on Jammy. 
     runs-on: ubuntu-22.04
 

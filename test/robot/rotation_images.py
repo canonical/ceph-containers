@@ -1,76 +1,64 @@
-"""Registry image selection and platform pinning for upgrade validation."""
+"""Validate the immutable inputs for the Tentacle upgrade fixture."""
 import json
 import re
 
 from cephadm_fixture import pinned_reference
 
 
-CANONICAL = "ghcr.io/canonical/ceph"
-UPSTREAM = "quay.io/ceph/ceph"
-SERIES = {17: "quincy", 18: "reef", 19: "squid", 20: "tentacle",
-          21: "umbrella"}
-POINT = r"([0-9]+)\.([0-9]+)\.([0-9]+)"
+MANIFEST_TYPES = {
+    "application/vnd.docker.distribution.manifest.v2+json",
+    "application/vnd.oci.image.manifest.v1+json",
+}
 
 
-def point_release(value, *, exact=False):
-    suffix = "" if exact else r"(?:[+._~-][A-Za-z0-9+._~-]+)?"
-    match = re.fullmatch(POINT + suffix, value or "")
-    return tuple(map(int, match.groups())) if match else None
+def upgrade_reference(value):
+    name, separator, digest = value.partition("@")
+    if not separator or ":" in name.rsplit("/", 1)[-1]:
+        raise ValueError("Use a registry/repository@sha256:… reference")
+    return pinned_reference(value, digest)
 
 
-def baseline_reference(target_version, tags, alias_version=None):
-    """Use upstream only when the canonical repository has no stable tag."""
-    target = point_release(target_version)
-    if target is None or target[0] not in SERIES:
-        raise RuntimeError("Cannot determine candidate series; set from_image")
-    alias = SERIES[target[0]]
-    stable = [(version, tag) for tag in tags
-              if (version := point_release(tag.removeprefix("v"), exact=True))
-              and version[:2] == target[:2]]
-    if alias in tags:
-        version = point_release(alias_version)
-        if version is None or version[:2] != target[:2]:
-            raise RuntimeError(f"Unexpected version on Canonical {alias}; "
-                               "set from_image explicitly")
-        stable.append((version, alias))
-    if stable:
-        older = [(v, t) for v, t in stable if v < target]
-        if not older:
-            raise RuntimeError("No older point release among Canonical stable "
-                               "images; set from_image explicitly")
-        _, tag = max(older)
-        return f"{CANONICAL}:{tag}", "canonical-stable"
-    major, minor, patch = target
-    if not patch:
-        raise RuntimeError("No previous point release in this series; "
-                           "set from_image explicitly")
-    ref = f"{UPSTREAM}:v{major}.{minor}.{patch - 1}"
-    return ref, "upstream-previous-point"
+def inspect_upgrade_image(cmd, reference, *, require_label):
+    uri = f"docker://{reference}"
+    inspect = ["rockcraft.skopeo", "--override-os", "linux", "--override-arch",
+               "amd64", "inspect", "--retry-times", "3"]
+    manifest = json.loads(cmd.run([*inspect, "--raw", uri]))
+    if manifest.get("mediaType") not in MANIFEST_TYPES:
+        raise ValueError(f"Use a platform manifest digest: {reference}")
+    info = json.loads(cmd.run([*inspect, "--no-tags", uri]))
+    if (info.get("Os"), info.get("Architecture")) != ("linux", "amd64"):
+        raise ValueError(f"Expected a linux/amd64 image: {reference}")
+    if info.get("Digest") != reference.rpartition("@")[2]:
+        raise ValueError(f"Registry returned a different digest: {reference}")
+    labels = info.get("Labels") or {}
+    if require_label and labels.get("ceph") != "True":
+        raise ValueError(f"Candidate lacks ceph=True: {reference}")
+    return labels
 
 
-def platform_digest(manifest, original):
-    if "manifests" not in manifest:
-        return original
-    digests = {entry["digest"] for entry in manifest["manifests"]
-               if (entry.get("platform") or {}).get("architecture") == "amd64"
-               and (entry.get("platform") or {}).get("os") == "linux"}
-    if len(digests) != 1:
-        raise RuntimeError("Expected one Linux/AMD64 manifest in image index")
-    return digests.pop()
+def source_guest(labels):
+    version = labels.get("org.opencontainers.image.version") or ""
+    series = labels.get("CEPH_REF")
+    if version.startswith("19.2.") or (not version and series == "squid"):
+        return "ubuntu:24.04"
+    if version.startswith("20.2.") or (not version and series == "tentacle"):
+        return "ubuntu:26.04"
+    raise ValueError("The source image must identify Squid or Tentacle")
 
 
-def resolve_upgrade_image(cluster):
-    """Resolve tag/index to one Linux/AMD64 manifest before copying it."""
-    source = cluster.resolve_source()
-    raw = cluster.cmd.run(["rockcraft.skopeo", "inspect", "--retry-times", "3",
-                           "--raw", source])
-    digest = platform_digest(json.loads(raw), source.rsplit("@", 1)[1])
-    repository = source.removeprefix("docker://").split("@", 1)[0]
-    pinned = pinned_reference(repository + "@" + digest, digest)
-    cluster.source_metadata["source_image"] = pinned
-    if not cluster.source_metadata.get("source_version"):
-        reference = cluster.requested_image.split("@", 1)[0].rsplit("/", 1)[-1]
-        _, separator, tag = reference.partition(":")
-        if separator and point_release(tag.removeprefix("v"), exact=True):
-            cluster.source_metadata["source_version"] = tag.removeprefix("v")
-    return f"docker://{pinned}"
+def ceph_version(output):
+    found = re.search(r"^ceph version (\d+\.\d+\.\d+)\b", output, re.M)
+    if not found:
+        raise ValueError("Could not read the Ceph version from the image")
+    return found[1]
+
+
+def check_upgrade_path(source_version, target_version):
+    source = tuple(map(int, source_version.split(".")))
+    target = tuple(map(int, target_version.split(".")))
+    if source[:2] not in {(19, 2), (20, 2)} or target[:2] != (20, 2):
+        raise ValueError("The fixture covers Squid or Tentacle to Tentacle")
+    if target < source:
+        raise ValueError("Ceph point-release downgrades are unsupported")
+    if source[:2] == (19, 2) and source[2] >= 6 and target < (20, 2, 4):
+        raise ValueError("Squid 19.2.6+ requires Tentacle 20.2.4+")

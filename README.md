@@ -42,8 +42,25 @@ own revision, SBOM and platform aliases; switch the unsuffixed aliases to an OCI
 index only after all required platforms qualify. Later builds never reassign
 old revision tags.
 If only the final release publication fails, rerun the failed job rather than
-rebuilding. Release tags use `rock/tentacle/<version>/<arch>/<timestamp>`, not the `v*`
-namespace that triggers another pack. This path never moves beta, stable or `latest`.
+rebuilding. Inventory release tags use `rock/tentacle/<version>/<arch>/<timestamp>`.
+The legacy version-tag and PR-labeled hotfix publishers are no longer defined
+on `main`. Publishing from existing stable branches is unchanged until those
+branches are backported. The Tentacle edge publisher never moves beta, stable
+or `latest`.
+
+### Tentacle beta (amd64 pilot)
+
+The [beta promotion workflow](.github/workflows/promote_tentacle_beta.yaml) samples
+Tentacle edge every six hours UTC and can also be run manually on `main` with no
+inputs. The sole beta functional gate is the multi-node Cephadm feature smoke
+suite against the exact public edge image digest. On success, the workflow moves
+only `tentacle-beta-amd64` and `tentacle-beta` to that digest, without rebuilding.
+If both beta tags already match, it skips live smoke and publication. Beta does
+not imply Rook, upgrade or soak coverage, or manual approval. Squid and the candidate, stable
+and `latest` aliases are unchanged.
+
+See [promotion and recovery](docs/publishing-and-promotion.md) for evidence,
+operator instructions and the boundaries for later tiers.
 
 ## Supported features
 

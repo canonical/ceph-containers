@@ -1,0 +1,40 @@
+name: Tentacle promotion registry tests
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  registry:
+    name: Tentacle promotion registry tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-crane
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          version: '0.13.10'
+      - name: Check Tentacle release workflow wiring
+        shell: bash
+        run: uv run --no-project --with pyyaml==6.0.3 python test/promotion/check_workflows.py
+      - name: Check Cephadm fixture helpers
+        run: python3 -m unittest discover -s test/unit -v
+      - name: Test Tentacle release helpers against a disposable loopback registry
+        shell: bash
+        run: |
+          uvx --from robotframework==7.5.1 robot \
+            --outputdir "$RUNNER_TEMP/promotion-results" \
+            test/promotion/edge.robot test/promotion/tentacle.robot \
+            test/robot/tentacle_revision.robot
+      - name: Upload Robot reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tentacle-promotion-registry-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/promotion-results
+          if-no-files-found: warn
