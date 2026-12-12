@@ -1,0 +1,61 @@
+name: Quincy Cephadm image feature smoke
+run-name: Cephadm feature smoke — ${{ inputs.image }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      image:
+        description: 'Public Ceph image tag or digest (e.g. ghcr.io/canonical/ceph:tentacle-edge)'
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      image:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  CephadmFeatureSmoke:
+    runs-on: self-hosted-linux-amd64-noble-large
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check fixture helpers
+        run: python3 -m unittest discover -s test/unit -v
+      - name: Install uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          version: '0.13.10'
+      - name: Install test tools
+        run: |
+          sudo snap install lxd --channel=5.21/stable
+          sudo snap install rockcraft --classic
+          if ! sudo lxc storage show default; then
+            sudo lxd init --auto --storage-backend=dir
+          fi
+      - name: Run multi-node feature smoke tests
+        env:
+          CEPH_IMAGE: ${{ inputs.image }}
+          CEPH_LOG_DIR: ${{ runner.temp }}/cephadm-feature-logs
+        run: uvx --with tox-uv tox -e cephadm-smoke
+      - name: Verify successful run evidence
+        env:
+          CEPH_LOG_DIR: ${{ runner.temp }}/cephadm-feature-logs
+          CEPH_IMAGE: ${{ inputs.image }}
+        run: |
+          test -s "$CEPH_LOG_DIR/output.xml"
+          jq -e --arg image "$CEPH_IMAGE" '.requested_image == $image and .source_image == $image and .platform == "linux/amd64"' "$CEPH_LOG_DIR/candidate.json"
+      - name: Upload feature diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cephadm-feature-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cephadm-feature-logs
+          if-no-files-found: warn

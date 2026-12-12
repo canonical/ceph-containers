@@ -20,4 +20,4 @@ jobs:
       - name: Install Robot Framework
         run: python -m pip install robotframework==7.3.2
       - name: Run Quincy script tests
-        run: python -m robot --outputdir "$RUNNER_TEMP/quincy-invariants" test/robot
+        run: python -m robot --outputdir "$RUNNER_TEMP/quincy-invariants" test/robot/quincy_*.robot

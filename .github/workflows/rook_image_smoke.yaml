@@ -1,0 +1,115 @@
+name: Rook pinned image smoke
+
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: Canonical GHCR linux/amd64 Ceph manifest pinned by sha256
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  smoke:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    env:
+      CEPH_IMAGE: ${{ inputs.image }}
+      ROOK_VERSION: v1.12.8
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-crane
+      - name: Verify manifest, platform and Quincy version
+        run: |
+          mkdir -p "$RUNNER_TEMP/rook-smoke"
+          python3 test/scripts/rook_smoke.py image "$CEPH_IMAGE" > "$RUNNER_TEMP/rook-smoke/version"
+
+      - uses: ./.github/workflows/canary-test-config
+        with:
+          github-token: ${{ github.token }}
+          rook-version: ${{ env.ROOK_VERSION }}
+      - name: Deploy a single-node cluster with two disposable OSDs
+        run: |
+          devices=()
+          for i in 1 2; do
+            disk="$RUNNER_TEMP/rook-osd-$i.img"
+            truncate -s 6G "$disk"
+            device=$(sudo losetup --find --show "$disk")
+            devices+=("$device")
+          done
+          export ALLOW_LOOP_DEVICES=true
+          export ROOK_CEPH_DEVICES="${devices[0]},${devices[1]}"
+          examples=rook/deploy/examples
+          (cd rook && tests/scripts/github-action-helper.sh create_cluster_prerequisites)
+          kubectl wait --for=condition=Established crd/cephclusters.ceph.rook.io crd/cephblockpools.ceph.rook.io --timeout=1m
+          sed -i -e 's/useAllDevices: true/useAllDevices: false/' \
+                 -e 's/allowUnsupported: true/allowUnsupported: false/' "$examples/cluster-test.yaml"
+          scripts/deploy-helper.sh deploy_operator_with_custom_image "$examples/operator.yaml" "docker.io/rook/ceph:$ROOK_VERSION"
+          scripts/deploy-helper.sh deploy_cluster_with_custom_image "$examples/cluster-test.yaml" "$CEPH_IMAGE"
+          scripts/deploy-helper.sh deploy_operator_with_custom_image "$examples/toolbox.yaml" "$CEPH_IMAGE"
+          kubectl create -f "$examples/pool-test.yaml"
+
+      - name: Wait for Ceph and verify the running images
+        run: |
+          evidence="$RUNNER_TEMP/rook-smoke"
+          (cd rook && tests/scripts/github-action-helper.sh wait_for_prepare_pod)
+          k=(kubectl -n rook-ceph)
+          "${k[@]}" wait --for=condition=Ready cephcluster/my-cluster --timeout=10m
+          "${k[@]}" wait --for=jsonpath='{.status.phase}'=Ready cephblockpool/replicapool --timeout=5m
+          for deploy in mon-a mgr-a osd-0 osd-1 tools; do
+            "${k[@]}" wait --for=create "deployment/rook-ceph-$deploy" --timeout=2m
+            "${k[@]}" rollout status "deployment/rook-ceph-$deploy" --timeout=3m
+          done
+          cluster_image=$("${k[@]}" get cephcluster/my-cluster -o jsonpath='{.spec.cephVersion.image}')
+          [[ "$cluster_image" == "$CEPH_IMAGE" ]]
+          operator=$("${k[@]}" get deploy/rook-ceph-operator -o jsonpath='{.spec.template.spec.containers[0].image}')
+          [[ "$operator" == "docker.io/rook/ceph:$ROOK_VERSION" ]]
+          "${k[@]}" get pods -l 'app in (rook-ceph-mon,rook-ceph-mgr,rook-ceph-osd,rook-ceph-tools)' -o json |
+            python3 test/scripts/rook_smoke.py pods "$CEPH_IMAGE" > "$evidence/running-images.json"
+
+      - name: Verify Ceph membership and version, then write and read back a RADOS object
+        timeout-minutes: 5
+        run: |
+          evidence="$RUNNER_TEMP/rook-smoke"
+          toolbox=(kubectl -n rook-ceph exec deploy/rook-ceph-tools --)
+          # The kubelet may report readiness before the daemons join Ceph.
+          until "${toolbox[@]}" ceph status -f json > "$evidence/ceph-status.json" &&
+                jq -e '(.health.status == "HEALTH_OK" or .health.status == "HEALTH_WARN") and
+                       (.quorum | length == 1) and .mgrmap.available and
+                       (.osdmap | .num_osds == 2 and .num_up_osds == 2 and .num_in_osds == 2)' "$evidence/ceph-status.json"; do
+            sleep 5
+          done
+          "${toolbox[@]}" ceph versions -f json > "$evidence/ceph-versions.json"
+          jq -e --arg version "$(cat "$evidence/version")" \
+            '.overall | keys | length == 1 and (.[0] | startswith("ceph version " + $version + " "))' "$evidence/ceph-versions.json"
+          printf '%s\n' "$CEPH_IMAGE" > "$RUNNER_TEMP/expected"
+          kubectl -n rook-ceph exec -i deploy/rook-ceph-tools -- rados -p replicapool put qualification - < "$RUNNER_TEMP/expected"
+          "${toolbox[@]}" rados -p replicapool get qualification - > "$RUNNER_TEMP/actual"
+          cmp "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+
+      - name: Record Rook smoke outcome
+        if: always()
+        env:
+          RESULT: ${{ job.status }}
+        run: |
+          evidence="$RUNNER_TEMP/rook-smoke"
+          mkdir -p "$evidence"
+          jq -n --arg image "$CEPH_IMAGE" --arg rook "$ROOK_VERSION" --arg result "$RESULT" \
+            '{image: $image, rook: $rook, result: $result}' > "$evidence/outcome.json"
+          if command -v kubectl >/dev/null; then
+            kubectl --request-timeout=10s -n rook-ceph get pods -o wide > "$evidence/pods.txt" || true
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: rook-image-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rook-smoke
+          if-no-files-found: error

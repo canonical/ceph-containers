@@ -1,0 +1,78 @@
+"""Verify the registry subject and kubelet's images for the Rook smoke."""
+
+import hashlib
+import json
+import re
+import subprocess
+import sys
+from collections import Counter
+
+
+IMAGE = re.compile(r"ghcr\.io/canonical/ceph@(sha256:[0-9a-f]{64})")
+MANIFEST_TYPES = {
+    "application/vnd.oci.image.manifest.v1+json",
+    "application/vnd.docker.distribution.manifest.v2+json",
+}
+CONTAINERS = {
+    "rook-ceph-mon": "mon",
+    "rook-ceph-mgr": "mgr",
+    "rook-ceph-osd": "osd",
+    "rook-ceph-tools": "rook-ceph-tools",
+}
+
+
+def check_image(image):
+    match = IMAGE.fullmatch(image)
+    if not match:
+        raise ValueError("expected ghcr.io/canonical/ceph@sha256:<64 hex>")
+    raw = subprocess.check_output(["crane", "manifest", image], timeout=60)
+    if match[1] != "sha256:" + hashlib.sha256(raw).hexdigest():
+        raise ValueError("manifest bytes differ from the input digest")
+    if json.loads(raw)["mediaType"] not in MANIFEST_TYPES:
+        raise ValueError("expected a single-platform image manifest")
+    config = json.loads(subprocess.check_output(
+        ["crane", "config", image], timeout=60))
+    if (config["os"], config["architecture"]) != ("linux", "amd64"):
+        raise ValueError("expected a linux/amd64 manifest")
+    labels = config["config"]["Labels"]
+    version = labels["org.opencontainers.image.version"]
+    if (labels.get("ceph") != "True" or
+            not re.fullmatch(r"17\.2\.[0-9]+", version)):
+        raise ValueError(f"expected Quincy 17.2.x Ceph, got {version}")
+    return version
+
+
+def check_pods(image, pods):
+    observations = []
+    counts = Counter()
+    for pod in pods["items"]:
+        name = pod["metadata"]["name"]
+        app = pod["metadata"]["labels"]["app"]
+        container = CONTAINERS[app]
+        spec = {c["name"]: c for c in pod["spec"]["containers"]}[container]
+        statuses = pod["status"].get("containerStatuses", [])
+        status = {c["name"]: c for c in statuses}.get(container, {})
+        image_id = status.get("imageID", "")
+        if not status.get("ready") or "running" not in status.get("state", {}):
+            raise ValueError(f"{name}/{container} is not running and ready")
+        # cri-dockerd prefixes the pullable reference with its transport.
+        observed = image_id.removeprefix("docker-pullable://")
+        if spec["image"] != image or observed != image:
+            raise ValueError(f"{name}/{container}: expected {image}, "
+                             f"requested {spec['image']}, running {image_id}")
+        counts[container] += 1
+        observations.append({"pod": name, "container": container,
+                             "image": spec["image"], "imageID": image_id})
+    if counts != {"mon": 1, "mgr": 1, "osd": 2, "rook-ceph-tools": 1}:
+        raise ValueError(f"incomplete Rook workload: {dict(counts)}")
+    return observations
+
+
+if __name__ == "__main__":
+    phase, image = sys.argv[1:]
+    if phase == "image":
+        print(check_image(image))
+    elif phase == "pods":
+        print(json.dumps(check_pods(image, json.load(sys.stdin)), indent=2))
+    else:
+        sys.exit("expected image or pods")

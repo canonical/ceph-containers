@@ -1,0 +1,72 @@
+# This path also exists on the default branch, allowing pre-merge dispatch of
+# this branch's workflow. Its name here describes the Quincy-only operation.
+name: Qualify Quincy beta candidate
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      image: ${{ steps.subject.outputs.image }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-crane
+      - name: Verify public admission, publisher and inventory
+        id: subject
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/verify-quincy-receipt "$RUNNER_TEMP/quincy-receipt"
+          printf 'image=%s\n' "$(cat "$RUNNER_TEMP/quincy-receipt/image")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: quincy-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/quincy-receipt
+          if-no-files-found: warn
+
+  cephadm:
+    needs: resolve
+    uses: ./.github/workflows/cephadm_feature_smoke.yaml
+    with:
+      image: ${{ needs.resolve.outputs.image }}
+
+  rook:
+    needs: resolve
+    uses: ./.github/workflows/rook_image_smoke.yaml
+    with:
+      image: ${{ needs.resolve.outputs.image }}
+
+  evidence:
+    needs: [resolve, cephadm, rook]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Record the subject and both job results
+        env:
+          IMAGE: ${{ needs.resolve.outputs.image }}
+          RESOLVE: ${{ needs.resolve.result }}
+          CEPHADM: ${{ needs.cephadm.result }}
+          ROOK: ${{ needs.rook.result }}
+        run: |
+          jq -n --arg image "$IMAGE" --arg sha "$GITHUB_SHA" \
+            --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" \
+            --arg resolve "$RESOLVE" --arg cephadm "$CEPHADM" --arg rook "$ROOK" \
+            '{image: $image, workflow_sha: $sha, run: $run, results: {resolve: $resolve, cephadm: $cephadm, rook: $rook}}' > qualification.json
+          jq -r '"### Quincy beta qualification\n\nImage: `\(.image)`\n\nResolution: \(.results.resolve) · Cephadm: \(.results.cephadm) · Rook: \(.results.rook)"' qualification.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: quincy-beta-qualification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qualification.json
+          if-no-files-found: error
+      - name: Require both jobs and admission to pass
+        run: jq -e '.image != "" and all(.results[]; . == "success")' qualification.json

@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Read-only verification of the one admitted Quincy revision used by CEPH-2171.
+set -euo pipefail
+out=${1:?evidence directory required}
+repo=canonical/ceph-containers
+image=ghcr.io/canonical/ceph@sha256:32442c4197931ddf4336c572632d33657c4ee5d18ed5a38240cd8db68ac1da2c
+tag=rock/quincy/17.2.9/amd64/20261212T093654718Z
+revision=17.2.9-amd64-20261212T093654718Z
+run=48958125113
+sha=0bce2a5de7d085404891bf71e81dd247e32b48c1
+mkdir -p "$out/release" "$out/artifact"
+gh release view "$tag" --repo "$repo" --json tagName,isDraft,isPrerelease,body,assets,targetCommitish,url > "$out/release.json"
+jq -e --arg tag "$tag" --arg image "$image" --arg revision "$revision" --arg sha "$sha" --arg run "$run" '
+  .tagName == $tag and (.isDraft|not) and .isPrerelease and .targetCommitish == $sha and
+  (.body | contains("Pull by digest: `" + $image + "`")) and
+  (.body | contains("Image revision: `ghcr.io/canonical/ceph:" + $revision + "`")) and
+  (.body | contains("actions/runs/" + $run + "/attempts/1")) and
+  ([.assets[].name] | sort == ["kubectl.txt", "packages.tsv", "sbom.spdx.json"])' "$out/release.json" > /dev/null
+gh api "repos/$repo/actions/runs/$run" > "$out/run.json"
+jq -e --arg sha "$sha" '.status == "completed" and .conclusion == "success" and .event == "push" and .head_sha == $sha and .head_branch == "stable/quincy" and .path == ".github/workflows/publish_edge.yaml" and .run_attempt == 1' "$out/run.json" > /dev/null
+gh api "repos/$repo/actions/runs/$run/attempts/1/jobs?per_page=100" > "$out/jobs.json"
+jq -e '[.jobs[] | select(.name == "Stage and qualify a permanent Quincy revision" or .name == "admit" or .name == "publish_receipt") | select(.status == "completed" and .conclusion == "success")] | length == 3' "$out/jobs.json" > /dev/null
+gh run view "$run" --repo "$repo" --attempt 1 --log > "$out/publishing.log"
+grep -F "DIGEST: ${image##*@}" "$out/publishing.log" | grep -F 'Inventory the tested image' >/dev/null
+grep -F "DIGEST: ${image##*@}" "$out/publishing.log" | grep -F 'Prepare inventory release' >/dev/null
+gh release download "$tag" --repo "$repo" --dir "$out/release"
+gh run download "$run" --repo "$repo" --name "inventory-$revision" --dir "$out/artifact"
+for file in kubectl.txt packages.tsv sbom.spdx.json; do
+  test -s "$out/release/$file"
+  cmp "$out/release/$file" "$out/artifact/$file"
+  digest=$(sha256sum "$out/release/$file"); digest=sha256:${digest%% *}
+  jq -e --arg file "$file" --arg digest "$digest" '.assets[] | select(.name == $file and .state == "uploaded" and .digest == $digest)' "$out/release.json" > /dev/null
+done
+python3 test/scripts/rook_smoke.py image "$image" > "$out/version"
+[[ $(cat "$out/version") == 17.2.9 ]]
+printf '%s\n' "$image" > "$out/image"
+sha256sum "$out/release/"* > "$out/inventory-sha256.txt"
+# Keep the verification metadata and checksums, not duplicate 28MB inventories or logs.
+rm -rf "$out/release" "$out/artifact" "$out/publishing.log"
