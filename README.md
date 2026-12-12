@@ -52,11 +52,11 @@ or `latest`.
 
 The [beta promotion workflow](.github/workflows/promote_tentacle_beta.yaml) samples
 Tentacle edge every six hours UTC and can also be run manually on `main` with no
-inputs. The sole beta functional gate is the multi-node Cephadm feature smoke
-suite against the exact public edge image digest. On success, the workflow moves
-only `tentacle-beta-amd64` and `tentacle-beta` to that digest, without rebuilding.
-If both beta tags already match, it skips live smoke and publication. Beta does
-not imply Rook, upgrade or soak coverage, or manual approval. Squid and the candidate, stable
+inputs. The multi-node Cephadm and Rook smoke suites must both pass against the
+same admitted edge manifest. The workflow records both results against its
+digest before moving `tentacle-beta-amd64` and `tentacle-beta`. If both tags
+already match, it skips both live suites and publication. Beta does not imply
+upgrade or soak coverage, or manual approval. Squid and the candidate, stable
 and `latest` aliases are unchanged.
 
 See [promotion and recovery](docs/publishing-and-promotion.md) for evidence,

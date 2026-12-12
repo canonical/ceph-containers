@@ -13,7 +13,7 @@ Beta Promotes The Tested Digest Even If Edge Advances
     Given Revision Is Admitted To Edge    ${REV_A}    ${A}
     When A Tick Is Resolved
     And Revision Is Admitted To Edge    ${REV_B}    ${B}
-    And Publication Is Attempted    success
+    And Publication Is Attempted    success    success
     Then The Tick Should Test    ${REV_A}    ${A}
     And Both Beta Aliases Should Resolve To    ${A}
     And Both Edge Aliases Should Resolve To    ${B}
@@ -21,13 +21,16 @@ Beta Promotes The Tested Digest Even If Edge Advances
     And Other Release Tags Should Still Resolve To    ${B}
     And Only Beta Aliases Were Written
 
-Failed Smoke Does Not Publish
+Both Smokes Must Succeed To Publish
     Given Revision Is Admitted To Edge    ${REV_A}    ${A}
     And Both Beta Aliases Point To    ${A}
     And Revision Is Admitted To Edge    ${REV_B}    ${B}
     When A Tick Is Resolved
-    Then Publication Should Fail    smoke did not succeed    failure
-    And No Beta Writes Were Attempted
+    FOR    ${result}    IN    failure    skipped    cancelled    ${EMPTY}
+        Publication Should Fail    both smokes must succeed    ${result}    success
+        Publication Should Fail    both smokes must succeed    success    ${result}
+    END
+    Then No Beta Writes Were Attempted
     And Both Beta Aliases Should Resolve To    ${A}
 
 An Already Admitted Digest Does Not Start Qualification
@@ -43,7 +46,7 @@ An In-Flight Older Tick Cannot Rewind Beta
     When A Tick Is Resolved
     And Revision Is Admitted To Edge    ${REV_B}    ${B}
     And A Fresh Tick Completes Successfully
-    Then Publication Should Fail    beta changed since resolution    success
+    Then Publication Should Fail    beta changed since resolution    success    success
     And Both Beta Aliases Should Resolve To    ${B}
 
 An Older Edge Admission Cannot Rewind Beta
@@ -59,19 +62,19 @@ Retrying The Original Run Repairs A Partial Publication
     And Revision Is Admitted To Edge    ${REV_B}    ${B}
     When A Tick Is Resolved
     And The Second Beta Write Fails
-    Then Publication Should Fail    injected registry failure    success
+    Then Publication Should Fail    injected registry failure    success    success
     And Tag Should Resolve To    tentacle-beta-amd64    ${B}
     And Tag Should Resolve To    tentacle-beta    ${A}
     And Resolution Should Fail    beta aliases disagree
-    When Publication Is Attempted    success
+    When Publication Is Attempted    success    success
     Then Both Beta Aliases Should Resolve To    ${B}
-    And Publication Is Attempted    success
+    And Publication Is Attempted    success    success
 
 A Mismatch After Publication Fails Verification
     Given Revision Is Admitted To Edge    ${REV_A}    ${A}
     When A Tick Is Resolved
     And The Second Write Leaves The Wrong Manifest    ${B}
-    Then Publication Should Fail    post-write verification    success
+    Then Publication Should Fail    post-write verification    success    success
     And Tag Should Resolve To    tentacle-beta    ${B}
 
 Edge Without A Published Receipt Is Rejected
@@ -100,7 +103,7 @@ A Reassigned Revision Cannot Be Published
     Given Revision Is Admitted To Edge    ${REV_A}    ${A}
     When A Tick Is Resolved
     And Publish Tested Digest    ${B}    ${REV_A}
-    Then Publication Should Fail    revision digest no longer matches    success
+    Then Publication Should Fail    revision digest no longer matches    success    success
     And Beta Aliases Should Not Exist
 
 A Registry Error Is Not A Missing Beta Alias
@@ -163,5 +166,5 @@ Resolution Should Fail
     Run Keyword And Expect Error    *${reason}*    Resolve Tick
 
 Publication Should Fail
-    [Arguments]    ${reason}    ${result}
-    Run Keyword And Expect Error    *${reason}*    Publication Is Attempted    ${result}
+    [Arguments]    ${reason}    ${cephadm_result}    ${rook_result}
+    Run Keyword And Expect Error    *${reason}*    Publication Is Attempted    ${cephadm_result}    ${rook_result}

@@ -42,7 +42,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/promote-tentacle-beta resolve
 
-  qualify:
+  cephadm:
     needs: resolve
     if: needs.resolve.outputs.state == 'qualify'
     permissions:
@@ -51,12 +51,47 @@ jobs:
     with:
       image: ${{ needs.resolve.outputs.image }}
 
+  rook:
+    needs: resolve
+    if: needs.resolve.outputs.state == 'qualify'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/rook_image_smoke.yaml
+    with:
+      image: ${{ needs.resolve.outputs.image }}
+
+  evidence:
+    needs: [resolve, cephadm, rook]
+    if: always() && needs.resolve.result == 'success' && needs.resolve.outputs.state == 'qualify'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Record the digest and both smoke results
+        env:
+          JOBS: ${{ toJSON(needs) }}
+        run: |
+          run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          jq --arg run "$run" --arg sha "$GITHUB_SHA" \
+            '{subject: .resolve.outputs, run: $run, workflow_sha: $sha, results: map_values(.result)}' \
+            <<< "$JOBS" > qualification.json
+          jq -r '"Tentacle beta qualification of \(.subject.image)\n\nCephadm: \(.results.cephadm) · Rook: \(.results.rook)"' \
+            qualification.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tentacle-beta-qualification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qualification.json
+          if-no-files-found: error
+      - name: Require both smoke results
+        run: jq -e '.results.cephadm == "success" and .results.rook == "success"' qualification.json
+
   publish:
-    needs: [resolve, qualify]
+    needs: [resolve, cephadm, rook, evidence]
     if: >-
       github.repository == 'canonical/ceph-containers' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
-      needs.resolve.outputs.state == 'qualify' && needs.qualify.result == 'success'
+      needs.resolve.outputs.state == 'qualify' &&
+      needs.cephadm.result == 'success' && needs.rook.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     concurrency:
@@ -84,5 +119,6 @@ jobs:
           SOURCE: ${{ needs.resolve.outputs.source }}
           EDGE_RUN: ${{ needs.resolve.outputs.edge_run }}
           PREVIOUS: ${{ needs.resolve.outputs.previous }}
-          SMOKE_RESULT: ${{ needs.qualify.result }}
+          CEPHADM_RESULT: ${{ needs.cephadm.result }}
+          ROOK_RESULT: ${{ needs.rook.result }}
         run: python3 scripts/promote-tentacle-beta publish
