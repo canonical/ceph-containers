@@ -267,6 +267,13 @@ class Cluster:
         # they use the same container_image option as core and mirror daemons.
         self.ceph("config", "set", "global", "container_image", self.image)
 
+    def configure_stray_checks(self):
+        # Tentacle can retain a removed RGW in health for 30 minutes.
+        # Recheck more often on these disposable guests. Never mute a check.
+        option = "mgr/cephadm/stray_daemon_check_interval"
+        if self.series == "tentacle":
+            self.ceph("config", "set", "mgr", option, "30")
+
     def place_core_daemons(self):
         # A registered host is not necessarily schedulable yet. Observe
         # the default crash daemon on each host before naming it in a spec.
@@ -328,23 +335,28 @@ class Cluster:
             self.source_metadata.update(requested_image=self.requested_image,
                                         source_image=pinned)
             return f"docker://{pinned}"
+        manifest = info.get("Digest") or ""
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", manifest):
+            raise RuntimeError("ROCK must have a sha256 manifest digest")
         digest = hashlib.sha256()
         with self.rock.open("rb") as stream:
             for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(chunk)
         self.source_metadata.update(rock=self.rock.name,
+                                    archive_digest=manifest,
                                     sha256=digest.hexdigest())
         return source
 
     def mirror_candidate(self, source, tagged):
         copy = ["rockcraft.skopeo", "--insecure-policy", "--override-arch",
                 "amd64", "copy", "--dest-tls-verify=false"]
-        expected_digest = None
-        if source.startswith("docker://"):
+        if source.startswith("oci-archive:"):
+            expected_digest = self.source_metadata.get("archive_digest")
+        else:
             expected_digest = source.rpartition("@")[2]
-            if not re.fullmatch(r"sha256:[0-9a-f]{64}", expected_digest):
-                raise RuntimeError("Registry source must include its digest")
-            copy.append("--preserve-digests")
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", expected_digest or ""):
+            raise RuntimeError("Candidate source must include its digest")
+        copy.append("--preserve-digests")
         self.cmd.run([*copy, source, f"docker://{tagged}"], timeout=600,
                      label="Copying the candidate to the fixture registry")
         image_info = json.loads(self.cmd.run([
@@ -353,7 +365,7 @@ class Cluster:
         if (image_info.get("Labels") or {}).get("ceph") != "True":
             raise RuntimeError("Candidate lacks cephadm's ceph=True label")
         digest = image_info.get("Digest")
-        if expected_digest is not None and digest != expected_digest:
+        if digest != expected_digest:
             raise RuntimeError(f"Candidate mirror digest {digest!r} does not "
                                f"match source digest {expected_digest}")
         return pinned_reference(tagged, digest or "")
@@ -397,6 +409,27 @@ apt-get install -y linux-generic-hwe-22.04
             self.node(peer, "chronyc", "waitsync", "45", "0.01", "0", "2",
                       timeout=100, label=f"Synchronizing {peer} to {seed}")
 
+    def create_bridge(self):
+        mode = os.getenv("CEPH_SMOKE_NETWORK", "host")
+        if mode not in {"host", "lxd"}:
+            raise ValueError("CEPH_SMOKE_NETWORK must be host or lxd")
+        if self.lxc("remote", "get-default").strip() != "local":
+            raise RuntimeError("Select the local LXD server for this fixture")
+        if mode == "host" and os.geteuid() != 0:
+            raise RuntimeError(
+                "Use sudo or set CEPH_SMOKE_NETWORK=lxd for a managed bridge")
+        self.lxc("network", "create", self.network, "ipv4.address=auto",
+                 "ipv4.nat=true", "ipv4.firewall=true", "ipv6.address=none")
+        self.network_created = True
+        if mode == "lxd":
+            return
+        # CI runners may require additional forwarding rules on this bridge.
+        for rule in (["-i", self.network, "-j", "ACCEPT"],
+                     ["-o", self.network, "-m", "conntrack", "--ctstate",
+                      "RELATED,ESTABLISHED", "-j", "ACCEPT"]):
+            self.cmd.run(["iptables", "-I", "FORWARD", *rule])
+            self.rules.append(rule)
+
     def provision(self):
         memory = int(next(
             line.split()[1]
@@ -410,15 +443,7 @@ apt-get install -y linux-generic-hwe-22.04
             source = self.resolve_source()
         (self.output / "candidate.json").write_text(
             json.dumps(self.source_metadata, indent=2))
-        self.lxc("network", "create", self.network, "ipv4.address=auto",
-                 "ipv4.nat=true", "ipv6.address=none")
-        self.network_created = True
-        # Scope firewall changes to our bridge; never flush the host firewall.
-        for rule in (["-i", self.network, "-j", "ACCEPT"],
-                     ["-o", self.network, "-m", "conntrack", "--ctstate",
-                      "RELATED,ESTABLISHED", "-j", "ACCEPT"]):
-            self.cmd.run(["iptables", "-I", "FORWARD", *rule])
-            self.rules.append(rule)
+        self.create_bridge()
         for index, name in enumerate(self.nodes):
             self.lxc("init", "--vm", self.guest_image, name,
                      "--network", self.network, "--storage", "default",
@@ -474,6 +499,7 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
                   "--skip-monitoring-stack", timeout=900,
                   label="Bootstrapping Cephadm")
         self.pin_image()
+        self.configure_stray_checks()
         # Keep this three-OSD fixture's tiny pools from growing between
         # scenarios. Set the default for service-created pools before turning
         # off autoscaling; leave the monitor's PG safety limit unchanged.
@@ -640,7 +666,8 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
             # sudo's default PATH need not include LXD installed as a snap.
             if args[0] == "lxc":
                 args = [shutil.which("lxc") or "lxc", *args[1:]]
-            lines.append(shlex.join(["sudo", *args]))
+            lines.append(shlex.join(["sudo", *args] if os.geteuid() == 0
+                                    else args))
         path.write_text("\n".join(lines) + "\n")
         return path
 
