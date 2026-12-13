@@ -90,27 +90,27 @@ class BetaFixture:
             return self.beta.resolve(self.registry, self.api)
 
     @keyword
-    def a_tick_is_resolved(self):
+    def the_edge_digest_is_resolved(self):
         self.subject = self.resolve_tick()
 
     @keyword
-    def the_tick_should_test(self, revision, digest):
+    def the_pinned_revision_and_digest_should_be(self, revision, digest):
         assert self.subject["state"] == "qualify", self.subject
         assert self.subject["revision"] == revision, self.subject
         expected_image = f"{self.registry.repo}@{digest}"
         assert self.subject["image"] == expected_image, self.subject
 
     @keyword
-    def the_tick_should_be_no_change(self):
+    def beta_should_already_match_edge(self):
         assert self.subject["state"] == "no-change", self.subject
 
     @keyword
-    def a_fresh_tick_completes_successfully(self):
+    def a_newer_run_publishes_beta(self):
         subject = self.resolve_tick()
         self.beta.publish(self.registry, self.api, subject, "success")
 
     @keyword
-    def publication_is_attempted(self, outcome):
+    def publish_pinned_digest(self, outcome):
         tag = self.registry.tag
 
         def write(digest, alias):

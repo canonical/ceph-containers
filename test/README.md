@@ -14,8 +14,10 @@ A **live pass on a disposable LXD host** is required before enabling this suite
 for release qualification. A Robot dry run only validates syntax and bindings.
 The host needs sudo, an initialized LXD `default` storage pool, Rockcraft,
 KVM, 8 CPUs, 24 GiB RAM and 50 GiB of free storage. Install LXD on `5.21/stable`
-before installing Rockcraft. The fixture launches three Resolute guests with
-2 vCPUs, 6 GiB RAM, a 15 GiB root disk and one 8 GiB data disk each.
+before installing Rockcraft. The fixture reads the release from the image
+or local archive before launching three guests. Quincy uses Ubuntu 22.04,
+Squid 24.04 and Tentacle 26.04. Each guest has 2 vCPUs, 6 GiB RAM,
+a 15 GiB root disk and one 8 GiB data disk.
 The disposable cluster uses an eight-PG default and disables PG autoscaling to
 keep pools small between scenarios. The monitor's PG safety limit is unchanged.
 
@@ -34,7 +36,9 @@ use a single `linux/amd64` manifest so it can be copied without changing its
 registry digest. A tag is resolved before any VM is created. The fixture
 verifies the copied digest before bootstrap. For a local archive, set
 `CEPH_ROCK=/path/to/candidate.rock` instead of `CEPH_IMAGE`. The candidate
-must have the `ceph=True` OCI label.
+must have the `ceph=True` OCI label. Robot verifies the mirror and source
+digests in `candidate.json` against the pinned input. For an archive the file
+checksum and the registry manifest digest are recorded separately.
 
 ```bash
 CEPH_IMAGE=ghcr.io/canonical/ceph:tentacle-edge uvx --with tox-uv tox -e cephadm-smoke
@@ -52,22 +56,28 @@ credential-bearing command output are not collected. Use a disposable host:
 forced termination can prevent cleanup.
 
 For local debugging only, set `CEPH_SMOKE_RETAIN=1` alongside `CEPH_IMAGE` or
-`CEPH_ROCK`. If a scenario fails after provisioning, the fixture and failed
-scenario's services stay up. Successful runs and failed provisioning still
-clean up. The suite still exits nonzero on failure. After debugging, review
-and run the fixture-specific commands in the report directory's `cleanup.txt`
-on the LXD host. CI does not enable retention.
+`CEPH_ROCK`. A failed scenario or incomplete setup retains any resources
+already created, including VMs, storage volumes, firewall rules and the
+bridge. The suite exits nonzero. After debugging, review and run the
+commands in the report directory's `cleanup.txt` on the LXD host.
+Successful runs always clean up. CI leaves retention disabled.
 
 ## GitHub Actions
 
 `Cephadm image feature smoke` runs on `self-hosted-linux-amd64-noble-large`.
 It can be dispatched directly with an explicit public image reference or
-called as a read-only reusable workflow. The [Tentacle beta publisher](../docs/publishing-and-promotion.md)
-calls it with a digest pinned before provisioning; this is the only functional
-beta gate. It does not build a ROCK or change the existing automatic Cephadm
-and Rook canaries. Publish/build runner choices are unchanged; there is no
-automatic XL fallback. The [local promotion suite](promotion/README.md) tests
-registry and workflow-helper semantics without running Ceph.
+called as a read-only reusable workflow. The [Tentacle Beta pilot](../docs/publishing-and-promotion.md)
+calls it with a digest pinned before provisioning. The shared Beta rehearsal
+passes the same digest to Cephadm and Rook. Both workflows reuse the existing
+ROCK. Automatic PR canaries still test a separate build. The release smoke
+has no automatic XL runner fallback.
+
+## Rook and release validation
+
+The [Rook Robot suite](robot/rook_smoke.md) verifies the selected manifest
+before cluster setup and checks the deployed images, Ceph membership and
+RADOS readback afterwards. The [local release suite](promotion/README.md)
+also runs these scenarios with simulated registry and Kubernetes commands.
 
 ## Coverage boundaries
 
@@ -75,9 +85,10 @@ The suite checks host enrollment, monitor quorum, manager availability, OSD
 readiness, and daemon candidate digests. It exercises RBD, CephFS FUSE, RGW S3
 and NFS data paths, dashboard authentication and API, Prometheus metrics, both
 mirror daemon types, and the iSCSI gateway API. RGW S3 and Dashboard requests
-require HTTPS with certificate and endpoint identity verification. RGW uses
-Cephadm's generated certificate and CA; Dashboard uses a per-run certificate
-with the fixture VM IPs as SANs. Mirror checks only prove daemon
+require HTTPS with certificate and endpoint identity verification. Tentacle
+RGW uses Cephadm's generated certificate and CA. Quincy and Squid RGW and
+all Dashboards use per-run certificates with the fixture VM IPs as SANs.
+Mirror checks only prove daemon
 startup, not peer replication. The iSCSI check does not perform LUN I/O.
 This is fresh-cluster qualification, not an upgrade, OSD restart/recovery,
 CephX key rotation, or performance suite.

@@ -153,6 +153,9 @@ def receipt_tag(revision, line="tentacle"):
 def verify_receipt(api, release, digest, line="tentacle", *, inventory=True):
     if line == "quincy":
         receipt = quincy_inventory.verify_receipt(release, digest)
+        # Authenticate the attempt even for the previous Beta. Only its
+        # original build artifact and logs may have aged out of retention.
+        quincy_inventory.verify_publisher(api, receipt)
         if inventory:
             quincy_inventory.verify_inventory(api, release, receipt)
         subject = {k: receipt[k] for k in ("revision", "digest", "source")}

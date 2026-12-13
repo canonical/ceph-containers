@@ -1,10 +1,12 @@
 """Check the attempt and package inventory in a Jammy publisher receipt."""
 
 import hashlib
+from io import BytesIO
 from pathlib import Path
 import re
 import subprocess
 from tempfile import TemporaryDirectory
+from zipfile import ZipFile
 
 REPO = "canonical/ceph-containers"
 IMAGE_REPO = "ghcr.io/canonical/ceph"
@@ -27,6 +29,7 @@ RECEIPT = re.compile(
     r"and kubectl binary/build metadata\.\n?$"
 )
 FILES = {"sbom.spdx.json", "packages.tsv", "kubectl.txt"}
+STAGE = "Stage and qualify a permanent Quincy revision"
 
 
 def require(condition, message):
@@ -103,7 +106,7 @@ def verify_run(run, jobs, subject):
         "untrusted publisher run or attempt",
     )
     names = {
-        "Stage and qualify a permanent Quincy revision",
+        STAGE,
         "admit",
         "publish_receipt",
     }
@@ -119,28 +122,58 @@ def verify_run(run, jobs, subject):
     )
 
 
-def verify_logs(log, subject, artifact_id):
-    lines = log.splitlines()
-    for step in ("Inventory the tested image", "Prepare inventory release"):
+def job_log(archive, job):
+    pattern = re.compile(rf"[0-9]+_{re.escape(job)}\.txt")
+    files = [f for f in archive.infolist() if pattern.fullmatch(f.filename)]
+    require(len(files) == 1, f"missing or ambiguous publisher job: {job}")
+    return archive.read(files[0]).decode("utf-8-sig")
+
+
+def run_step(log, command):
+    # GitHub can retain only the combined job logs. Locate the exact runner
+    # group so an unrelated command cannot supply the expected environment.
+    matches = []
+    for block in log.split("##[group]Run ")[1:]:
+        header, end, output = block.partition("##[endgroup]")
+        if end and command in header:
+            matches.append((header.splitlines(), output.splitlines()))
+    require(len(matches) == 1, f"missing or ambiguous step: {command}")
+    return matches[0]
+
+
+def verify_logs(data, subject, artifact_id):
+    with ZipFile(BytesIO(data)) as archive:
+        stage = job_log(archive, STAGE)
+        admit = job_log(archive, "admit")
+    inventory, _ = run_step(stage, "bash scripts/quincy-inventory ")
+    admission, _ = run_step(admit, "bash scripts/admit-quincy-edge ")
+    for header in (inventory, admission):
         require(
-            any(
-                step in line and f"DIGEST: {subject['digest']}" in line
-                for line in lines
-            ),
-            f"missing digest in publisher {step} logs",
+            any(line.endswith(f" DIGEST: {subject['digest']}")
+                for line in header),
+            "missing digest in publisher step",
         )
+    require(
+        any(line.endswith(f" REVISION: {subject['revision']}")
+            for line in admission),
+        "publisher admitted another revision",
+    )
+    _, upload = run_step(stage, "actions/upload-artifact@")
     expected = (f"Artifact inventory-{subject['revision']}.zip "
                 f"successfully finalized. Artifact ID {artifact_id}")
     require(
-        any(
-            "Hand inventory to the publisher" in line and expected in line
-            for line in lines
-        ),
+        any(line.endswith(expected) for line in upload),
         "publisher attempt did not upload the inventory artifact",
+    )
+    download, _ = run_step(admit, "actions/download-artifact@")
+    require(
+        any(line.endswith(f" artifact-ids: {artifact_id}")
+            for line in download),
+        "publisher did not use the verified inventory artifact",
     )
 
 
-def verify_inventory(api, release, subject):
+def verify_publisher(api, subject):
     run = api(f"actions/runs/{subject['run']}/attempts/{subject['attempt']}")
     job_pages = api(
         f"actions/runs/{subject['run']}/attempts/{subject['attempt']}"
@@ -149,6 +182,9 @@ def verify_inventory(api, release, subject):
     )
     jobs = [j for page in job_pages for j in page["jobs"]]
     verify_run(run, jobs, subject)
+
+
+def verify_inventory(api, release, subject):
     artifact_pages = api(
         f"actions/runs/{subject['run']}/artifacts?per_page=100", paginate=True
     )
@@ -167,16 +203,9 @@ def verify_inventory(api, release, subject):
     )
     artifact = artifacts[0]
     log = command(
-        "gh",
-        "run",
-        "view",
-        subject["run"],
-        "--repo",
-        REPO,
-        "--attempt",
-        subject["attempt"],
-        "--log",
-    ).decode()
+        "gh", "api", f"repos/{REPO}/actions/runs/{subject['run']}"
+        f"/attempts/{subject['attempt']}/logs", timeout=360,
+    )
     verify_logs(log, subject, artifact["id"])
     with TemporaryDirectory(prefix="quincy-inventory-") as tmp:
         release_dir, artifact_dir = (

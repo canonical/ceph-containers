@@ -11,13 +11,9 @@ from collections import Counter
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from ceph_release import RELEASES  # noqa: E402
+from ceph_release import IMAGE_MEDIA_TYPES, RELEASES  # noqa: E402
 
 IMAGE = re.compile(r"ghcr\.io/canonical/ceph@(sha256:[0-9a-f]{64})")
-MANIFEST_TYPES = {
-    "application/vnd.oci.image.manifest.v1+json",
-    "application/vnd.docker.distribution.manifest.v2+json",
-}
 CONTAINERS = {
     "rook-ceph-mon": "mon",
     "rook-ceph-mgr": "mgr",
@@ -26,15 +22,29 @@ CONTAINERS = {
 }
 
 
-def check_image(image, line="tentacle"):
+def release_policy(line):
+    return RELEASES[line]
+
+
+def requested_digest(image):
     match = IMAGE.fullmatch(image)
     if not match:
         raise ValueError("expected ghcr.io/canonical/ceph@sha256:<64 hex>")
-    raw = subprocess.check_output(["crane", "manifest", image], timeout=60)
-    if match[1] != "sha256:" + hashlib.sha256(raw).hexdigest():
+    return match[1]
+
+
+def read_manifest(image):
+    return subprocess.check_output(["crane", "manifest", image], timeout=60)
+
+
+def verify_manifest(raw, digest):
+    if digest != "sha256:" + hashlib.sha256(raw).hexdigest():
         raise ValueError("manifest bytes differ from the input digest")
-    if json.loads(raw)["mediaType"] not in MANIFEST_TYPES:
+    if json.loads(raw)["mediaType"] not in IMAGE_MEDIA_TYPES:
         raise ValueError("expected a single-platform image manifest")
+
+
+def checked_image_version(image, line):
     config = json.loads(subprocess.check_output(
         ["crane", "config", image], timeout=60))
     if (config["os"], config["architecture"]) != ("linux", "amd64"):
@@ -45,6 +55,12 @@ def check_image(image, line="tentacle"):
             not re.fullmatch(RELEASES[line].version, version)):
         raise ValueError(f"expected {line} Ceph, got {version}")
     return version
+
+
+def check_image(image, line="tentacle"):
+    digest = requested_digest(image)
+    verify_manifest(read_manifest(image), digest)
+    return checked_image_version(image, line)
 
 
 def check_pods(image, pods):
@@ -71,6 +87,35 @@ def check_pods(image, pods):
     if counts != {"mon": 1, "mgr": 1, "osd": 2, "rook-ceph-tools": 1}:
         raise ValueError(f"incomplete Rook workload: {dict(counts)}")
     return observations
+
+
+def kubectl(*args, timeout=60):
+    return subprocess.check_output(
+        ["kubectl", "-n", "rook-ceph", *args], timeout=int(timeout),
+    ).decode().strip()
+
+
+def kubectl_json(*args):
+    return json.loads(kubectl(*args))
+
+
+def write_json(path, data):
+    Path(path).write_text(json.dumps(data, indent=2) + "\n")
+
+
+def write_rados_object(name, payload):
+    subprocess.run(
+        ["kubectl", "-n", "rook-ceph", "exec", "-i", "deploy/rook-ceph-tools",
+         "--", "rados", "-p", "replicapool", "put", name, "-"],
+        input=payload, timeout=60, check=True,
+    )
+
+
+def read_rados_object(name):
+    return subprocess.check_output(
+        ["kubectl", "-n", "rook-ceph", "exec", "deploy/rook-ceph-tools",
+         "--", "rados", "-p", "replicapool", "get", name, "-"], timeout=60,
+    )
 
 
 if __name__ == "__main__":

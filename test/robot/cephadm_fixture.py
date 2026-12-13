@@ -285,32 +285,35 @@ class Cluster:
     def resolve_source(self):
         if self.requested_image:
             image_reference(self.requested_image)
-            info = json.loads(self.cmd.run([
-                "rockcraft.skopeo", "--override-arch", "amd64", "inspect",
-                "--no-tags", f"docker://{self.requested_image}"]))
-            if (info.get("Architecture") != "amd64"
-                    or info.get("Os") != "linux"):
-                raise RuntimeError("Expected a linux/amd64 candidate image")
-            labels = info.get("Labels") or {}
-            if labels.get("ceph") != "True":
-                raise RuntimeError("Candidate lacks cephadm's ceph=True label")
+            source = f"docker://{self.requested_image}"
+        else:
+            source = f"oci-archive:{self.rock}"
+        # Pick the guest and service configuration before creating any VMs.
+        info = json.loads(self.cmd.run([
+            "rockcraft.skopeo", "--override-arch", "amd64", "inspect",
+            "--no-tags", source]))
+        if info.get("Architecture") != "amd64" or info.get("Os") != "linux":
+            raise RuntimeError("Expected a linux/amd64 candidate image")
+        labels = info.get("Labels") or {}
+        if labels.get("ceph") != "True":
+            raise RuntimeError("Candidate lacks cephadm's ceph=True label")
+        version = labels.get("org.opencontainers.image.version", "")
+        self.series = {"17": "quincy", "19": "squid"}.get(
+            version.partition(".")[0], "tentacle")
+        self.guest_image = GUESTS[self.series]
+        self.source_metadata = {"platform": "linux/amd64", "version": version}
+        if self.requested_image:
             pinned = pinned_reference(self.requested_image, info["Digest"])
-            version = labels.get("org.opencontainers.image.version", "")
-            self.series = {"17": "quincy", "19": "squid"}.get(
-                version.partition(".")[0], "tentacle")
-            self.guest_image = GUESTS[self.series]
-            self.source_metadata = {"requested_image": self.requested_image,
-                                    "source_image": pinned,
-                                    "platform": "linux/amd64",
-                                    "version": version}
+            self.source_metadata.update(requested_image=self.requested_image,
+                                        source_image=pinned)
             return f"docker://{pinned}"
         digest = hashlib.sha256()
         with self.rock.open("rb") as stream:
             for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(chunk)
-        self.source_metadata = {"rock": self.rock.name,
-                                "sha256": digest.hexdigest()}
-        return f"oci-archive:{self.rock}"
+        self.source_metadata.update(rock=self.rock.name,
+                                    sha256=digest.hexdigest())
+        return source
 
     def mirror_candidate(self, source, tagged):
         copy = ["rockcraft.skopeo", "--insecure-policy", "--override-arch",
