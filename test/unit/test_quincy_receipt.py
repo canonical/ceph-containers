@@ -1,13 +1,15 @@
 """Unit checks of individual Quincy resolver inputs and receipt bindings."""
 
 import copy
+from io import BytesIO
 from pathlib import Path
 import sys
 import unittest
+from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "promotion"))
 from quincy_fixture import (ReceiptFixture, edge, fixture,  # noqa: E402
-                            publisher_logs, resolver)
+                            publisher_logs, resolver, zip_files)
 
 
 class ReceiptTests(ReceiptFixture, unittest.TestCase):
@@ -59,9 +61,16 @@ class ReceiptTests(ReceiptFixture, unittest.TestCase):
         self.case["run_data"]["run_attempt"] = 1
         self.downloaded = copy.deepcopy(self.case["assets"])
         self.downloaded["packages.tsv"] = b"tampered"
+        with self.assertRaisesRegex(ValueError,
+                                    "inventory archive digest mismatch"):
+            self.execute()
+        original_digest = self.case["artifact"]["digest"]
+        archive = zip_files(self.downloaded)
+        self.case["artifact"]["digest"] = resolver.digest(archive)
         with self.assertRaisesRegex(ValueError, "inventory mismatch"):
             self.execute()
         self.downloaded = None
+        self.case["artifact"]["digest"] = original_digest
 
         def wrong(ref, optional=False):
             if ref == self.case["revision"]:
@@ -83,15 +92,11 @@ class ReceiptTests(ReceiptFixture, unittest.TestCase):
         subject = resolver.verify_receipt(
             self.case["release"], self.case["pinned"]
         )
-        log = publisher_logs(self.case, artifact_id=7770)
+        data = publisher_logs(self.case, 1, artifact_id=7770)
+        with ZipFile(BytesIO(data)) as archive:
+            stage = resolver.job_log(archive, resolver.STAGE)
         with self.assertRaisesRegex(ValueError, "did not upload"):
-            resolver.verify_logs(log, subject, 777)
-        log = publisher_logs(self.case, admit_digest="sha256:" + "e" * 64)
-        with self.assertRaisesRegex(ValueError, "missing digest"):
-            resolver.verify_logs(log, subject, 777)
-        log = publisher_logs(self.case, downloaded_id=778)
-        with self.assertRaisesRegex(ValueError, "did not use"):
-            resolver.verify_logs(log, subject, 777)
+            resolver.verify_stage_log(stage, subject, 777)
 
     def test_other_steps_cannot_supply_the_expected_digest(self):
         header, _ = resolver.run_step(
@@ -103,7 +108,7 @@ class ReceiptTests(ReceiptFixture, unittest.TestCase):
 
     def test_publisher_failure_and_receipt_tag_mismatch_are_rejected(self):
         self.case["jobs"][1]["conclusion"] = "failure"
-        with self.assertRaisesRegex(ValueError, "jobs"):
+        with self.assertRaisesRegex(ValueError, "successful Quincy admit job"):
             self.execute()
         self.case["jobs"][1]["conclusion"] = "success"
         self.case["release"]["target_commitish"] = "f" * 40

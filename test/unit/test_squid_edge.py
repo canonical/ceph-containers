@@ -44,6 +44,8 @@ class SquidAdmissionTests(unittest.TestCase):
         self.tag = {"type": "commit", "sha": SOURCE}
         self.run = {
             "id": int(RUN),
+            "run_attempt": 1,
+            "status": "completed",
             "path": ".github/workflows/publish_edge.yaml",
             "event": "push",
             "conclusion": "success",
@@ -53,7 +55,19 @@ class SquidAdmissionTests(unittest.TestCase):
             "head_repository": {"full_name": REPO},
         }
         self.pages = [[], [self.release]]
-        self.jobs = [{"name": "publish_receipt", "conclusion": "success"}]
+        self.jobs = [{
+            "name": "publish_receipt", "status": "completed",
+            "conclusion": "success",
+            "run_id": int(RUN), "run_attempt": 1, "head_sha": SOURCE,
+            "started_at": "2026-12-09T22:15:30Z",
+            "completed_at": "2026-12-09T22:15:32Z",
+            "steps": [{
+                "name": "Publish the inventory as a prerelease (never Latest)",
+                "status": "completed", "conclusion": "success",
+                "started_at": "2026-12-09T22:15:30Z",
+                "completed_at": "2026-12-09T22:15:32Z",
+            }],
+        }]
         self.registry = Mock(repo=REGISTRY)
         self.reads = []
         self.registry.manifest.side_effect = self.manifest
@@ -81,9 +95,10 @@ class SquidAdmissionTests(unittest.TestCase):
     def api(self, path, paginate=False):
         if path == "releases?per_page=100" and paginate:
             return self.pages
-        if path == "actions/runs/" + RUN:
+        if path == f"actions/runs/{RUN}/attempts/1":
             return self.run
-        if path == f"actions/runs/{RUN}/jobs?per_page=100" and paginate:
+        jobs_url = f"actions/runs/{RUN}/jobs?filter=all&per_page=100"
+        if path == jobs_url and paginate:
             return [{"jobs": self.jobs}]
         if unquote(path) == "git/ref/tags/" + TAG:
             return {"object": self.tag}

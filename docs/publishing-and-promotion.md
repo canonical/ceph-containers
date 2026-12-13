@@ -101,11 +101,18 @@ The release branch supplies the Edge image and inventory receipt.
 
 The Quincy pair exercises historical compatibility. Upstream maintenance
 has ended for this pairing. Its publisher uses a single Edge alias and an
-attempt-specific receipt. The resolver compares the release inventory with
-the original attempt's artifact and package version. Missing or expired
-evidence for the selected Edge image fails qualification. When comparing
-against an existing Quincy Beta, the resolver verifies the earlier publisher
-attempt and all its required jobs even if its inventory artifact has expired.
+attempt-specific receipt. For a partial rerun, the receipt still identifies
+the attempt that created the draft. The resolver checks the build, admission
+and publication jobs across attempts of the same run. The build artifact ID,
+digest, package version and release assets must match. A later authenticated
+receipt for the same digest may supply a missing or expired inventory. The
+earliest admission time still determines ordering. A previous Quincy Beta
+requires authenticated job history even if its inventory has expired.
+
+Tentacle and Squid receipts identify a workflow run. The resolver matches
+the release time to exactly one successful publication step in that run.
+A later retry that skips publication cannot hide the original success.
+
 The Jammy iSCSI guest installs the generic
 HWE kernel and restarts if its KVM kernel lacks `target_core_user`.
 

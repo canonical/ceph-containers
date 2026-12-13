@@ -10,6 +10,7 @@ import subprocess
 import sys
 from urllib.parse import quote
 
+import edge_publisher
 import quincy_inventory
 
 
@@ -50,14 +51,11 @@ RELEASES = {
     ),
 }
 
-GITHUB_REPO = "canonical/ceph-containers"
+GITHUB_REPO = edge_publisher.REPO
 IMAGE_REPO = "ghcr.io/canonical/ceph"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 REVISION = re.compile(r"([0-9]+\.2\.[0-9]+)-amd64-([0-9]{8}T[0-9]{9}Z)")
 SOURCE = re.compile(r"[0-9a-f]{40}")
-PUBLISHED = re.compile(
-    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
-)
 RECEIPT = re.compile(
     rf"^Image revision: `{re.escape(IMAGE_REPO)}:"
     rf"(?P<revision>{REVISION.pattern})`\n\n"
@@ -153,11 +151,7 @@ def receipt_tag(revision, line="tentacle"):
 def verify_receipt(api, release, digest, line="tentacle", *, inventory=True):
     if line == "quincy":
         receipt = quincy_inventory.verify_receipt(release, digest)
-        # Authenticate the attempt even for the previous Beta. Only its
-        # original build artifact and logs may have aged out of retention.
-        quincy_inventory.verify_publisher(api, receipt)
-        if inventory:
-            quincy_inventory.verify_inventory(api, release, receipt)
+        jobs = quincy_inventory.verify_publisher(api, release, receipt)
         subject = {k: receipt[k] for k in ("revision", "digest", "source")}
         subject.update(
             edge_run=receipt["run"], edge_attempt=receipt["attempt"]
@@ -169,6 +163,8 @@ def verify_receipt(api, release, digest, line="tentacle", *, inventory=True):
         obj.get("type") == "commit" and obj.get("sha") == subject["source"],
         "edge inventory tag does not point to the recorded source",
     )
+    if line == "quincy" and inventory:
+        quincy_inventory.verify_inventory(api, release, receipt, jobs)
     return subject
 
 
@@ -182,7 +178,7 @@ def standard_receipt(api, release, digest, line):
         and release.get("target_commitish") == match["source"]
         and release.get("draft") is False
         and release.get("prerelease") is True
-        and PUBLISHED.fullmatch(published)
+        and edge_publisher.TIMESTAMP.fullmatch(published)
         and release.get("author", {}).get("login") == "github-actions[bot]"
         and {"sbom.spdx.json", "packages.tsv", "kubectl.txt"}
         <= {a["name"] for a in release.get("assets", []) if a["size"] > 0},
@@ -191,33 +187,25 @@ def standard_receipt(api, release, digest, line):
     subject = {
         key: match[key] for key in ("revision", "digest", "source", "edge_run")
     }
-    run = api(f"actions/runs/{subject['edge_run']}")
+    run_id = subject["edge_run"]
+    jobs = edge_publisher.publisher_jobs(api, run_id, subject["source"])
+    # Legacy notes name the run. The publication timestamp identifies the
+    # successful execution even if a later rerun skipped the receipt job.
+    job = edge_publisher.publication_job(jobs, published)
+    require(job, "edge run did not publish a unique receipt "
+                 "at the recorded time")
+    attempt = job["run_attempt"]
+    run = api(f"actions/runs/{run_id}/attempts/{attempt}")
     require(
-        str(run.get("id")) == subject["edge_run"]
-        and run.get("path") == ".github/workflows/publish_edge.yaml"
-        and run.get("head_branch") == RELEASES[line].branch
-        and run.get("head_sha") == subject["source"]
-        and run.get("event") in {"push", "workflow_dispatch"}
-        and run.get("conclusion") == "success"
-        and run.get("head_repository", {}).get("full_name") == GITHUB_REPO
-        and run.get("repository", {}).get("full_name") == GITHUB_REPO,
-        "untrusted edge workflow run",
-    )
-    pages = api(
-        f"actions/runs/{subject['edge_run']}/jobs?per_page=100", paginate=True
-    )
-    require(
-        any(
-            job["name"] == "publish_receipt" and job["conclusion"] == "success"
-            for page in pages
-            for job in page["jobs"]
+        edge_publisher.trusted_attempt(
+            run, run_id, subject["source"], RELEASES[line].branch, attempt
         ),
-        "edge run did not publish a receipt",
+        "untrusted edge workflow run",
     )
     return subject
 
 
-def find_receipt(releases, digest, line="tentacle"):
+def receipt_candidates(releases, digest, line):
     tag = re.compile(
         rf"rock/{line}/{RELEASES[line].version}/amd64/[0-9]{{8}}T[0-9]{{9}}Z"
     )
@@ -229,11 +217,20 @@ def find_receipt(releases, digest, line="tentacle"):
         in (release.get("body") or "")
     ]
     require(candidates, f"no published edge receipt for {digest}")
-    # Multiple builds can have the same manifest. Use the earliest published
-    # admission so duplicate receipts cannot make an old digest newer.
-    return min(
+    return sorted(
         candidates, key=lambda release: release.get("published_at") or ""
     )
+
+
+def verify_edge(api, candidates, digest, line):
+    for candidate in candidates:
+        try:
+            return verify_receipt(api, candidate, digest, line)
+        except quincy_inventory.InventoryUnavailable:
+            # The publisher and tag have already been authenticated. Another
+            # receipt may still have a complete inventory for this manifest.
+            continue
+    raise PromotionError(f"no retained Quincy inventory for {digest}")
 
 
 def check_revision(registry, revision, digest):
@@ -266,8 +263,8 @@ def resolve(registry, api, line="tentacle"):
         for page in api("releases?per_page=100", paginate=True)
         for release in page
     ]
-    receipt = find_receipt(releases, digest, line)
-    subject = verify_receipt(api, receipt, digest, line)
+    candidates = receipt_candidates(releases, digest, line)
+    subject = verify_edge(api, candidates, digest, line)
     check_revision(registry, subject["revision"], digest)
     require(
         registry.manifest(digest)[0] == digest,
@@ -284,10 +281,12 @@ def resolve(registry, api, line="tentacle"):
         f"not a linux/amd64 {line.title()} image",
     )
     if previous not in ("absent", digest):
-        prior_receipt = find_receipt(releases, previous, line)
+        prior_receipt = receipt_candidates(releases, previous, line)[0]
         verify_receipt(api, prior_receipt, previous, line, inventory=False)
+        # Multiple builds can have the same manifest. A newer inventory
+        # cannot move the digest's first authenticated admission forward.
         require(
-            prior_receipt["published_at"] < receipt["published_at"],
+            prior_receipt["published_at"] < candidates[0]["published_at"],
             "beta is not older than the sampled edge admission",
         )
     return dict(

@@ -23,6 +23,7 @@ class BetaFixture:
         self.registry = self.beta.Registry(repo)
         self.receipts = []
         self.runs = {}
+        self.jobs = {}
         self.refs = {}
         self.subject = None
         self.second_write = None
@@ -35,18 +36,32 @@ class BetaFixture:
         tag = f"rock/tentacle/{version}/{arch}/{stamp}"
         run = str(len(self.runs) + 1)
         source = f"{int(run):040x}"
-        self.runs[run] = {
+        self.runs[run, 1] = {
             "id": int(run), "path": ".github/workflows/publish_edge.yaml",
+            "run_attempt": 1, "status": "completed",
             "workflow_id": 69232314, "head_branch": "main", "event": "push",
             "conclusion": "success", "head_sha": source,
             "head_repository": {"full_name": "canonical/ceph-containers"},
             "repository": {"full_name": "canonical/ceph-containers"},
         }
+        published = f"2026-12-04T{int(run):02}:00:00Z"
+        end = f"2026-12-04T{int(run):02}:00:02Z"
+        self.jobs[run] = [{
+            "name": "publish_receipt", "status": "completed",
+            "conclusion": "success",
+            "run_id": int(run), "run_attempt": 1, "head_sha": source,
+            "started_at": published, "completed_at": end,
+            "steps": [{
+                "name": "Publish the inventory as a prerelease (never Latest)",
+                "status": "completed", "conclusion": "success",
+                "started_at": published, "completed_at": end,
+            }],
+        }]
         self.refs[tag] = {"object": {"type": "commit", "sha": source}}
         self.receipts.insert(0, {
             "target_commitish": source,
             "tag_name": tag, "draft": False, "prerelease": True,
-            "published_at": f"2026-12-04T{int(run):02}:00:00Z",
+            "published_at": published,
             "author": {"login": "github-actions[bot]"},
             "body": (f"Image revision: `ghcr.io/canonical/ceph:{revision}`\n\n"
                      f"Pull by digest: `ghcr.io/canonical/ceph@{digest}`\n\n"
@@ -66,11 +81,12 @@ class BetaFixture:
             return next(r for r in self.receipts if r["tag_name"] == tag)
         if path.startswith("git/ref/tags/"):
             return self.refs[path.removeprefix("git/ref/tags/")]
-        if path.endswith("/jobs?per_page=100") and paginate:
-            return [{"jobs": [{"name": "publish_receipt",
-                               "conclusion": "success"}]}]
         if path.startswith("actions/runs/"):
-            return self.runs[path.removeprefix("actions/runs/")]
+            _, _, run, *rest = path.split("/")
+            if rest == ["jobs?filter=all&per_page=100"] and paginate:
+                return [{"jobs": self.jobs[run]}]
+            if len(rest) == 2 and rest[0] == "attempts":
+                return self.runs[run, int(rest[1])]
         raise AssertionError(f"Unexpected GitHub API call: {path}")
 
     @keyword
@@ -143,7 +159,7 @@ class BetaFixture:
 
     @keyword
     def the_edge_run_was_on_an_untrusted_ref(self):
-        self.runs["1"]["head_branch"] = "feature/other"
+        self.runs["1", 1]["head_branch"] = "feature/other"
 
     @keyword
     def beta_registry_reads_return_an_error(self):
