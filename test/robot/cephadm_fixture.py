@@ -108,6 +108,27 @@ def osds_ready(status, count):
                ("num_osds", "num_up_osds", "num_in_osds"))
 
 
+def python_frames(text):
+    # Keep code locations only. Tracebacks can include credentials in source
+    # lines, exception messages and local variables.
+    return re.findall(
+        r'File "(?:[^"\n]*/)?([\w.-]+\.py)", line (\d+), in ([\w<>]+)',
+        text)
+
+
+def crash_summary(report):
+    summary = {
+        key: report[key] for key in (
+            "crash_id", "timestamp", "entity_name", "process_name",
+            "mgr_module", "mgr_module_caller", "mgr_python_exception",
+            "stack_sig")
+        if isinstance(report.get(key), str)
+        and re.fullmatch(r"[\w.:+-]{1,160}", report[key])
+    }
+    summary["frames"] = python_frames("\n".join(report.get("backtrace", [])))
+    return summary
+
+
 def wait_for(label, probe, timeout=360, interval=5):
     deadline = time.monotonic() + timeout
     last_error = "not ready"
@@ -358,6 +379,24 @@ apt-get install -y linux-generic-hwe-22.04
         self.node(name, "cloud-init", "status", "--wait", timeout=300)
         self.node(name, "modprobe", "target_core_user")
 
+    def sync_clocks(self):
+        # Internet NTP is unreliable on runners. Use a common clock confined
+        # to this fixture. Keep Ceph's normal clock skew checks enabled.
+        seed, *peers = self.nodes
+        address = self.ips[seed]
+        config = f"local stratum 10\nbindaddress {address}\n"
+        config += "".join(f"allow {self.ips[peer]}\n" for peer in peers)
+        self.put(seed, "/etc/chrony/chrony.conf", config)
+        self.node(seed, "systemctl", "restart", "chrony")
+        for peer in peers:
+            self.put(peer, "/etc/chrony/chrony.conf",
+                     f"server {address} iburst minpoll 1 maxpoll 3\n"
+                     "makestep 0.01 5\n")
+            self.node(peer, "systemctl", "restart", "chrony")
+        for peer in peers:
+            self.node(peer, "chronyc", "waitsync", "45", "0.01", "0", "2",
+                      timeout=100, label=f"Synchronizing {peer} to {seed}")
+
     def provision(self):
         memory = int(next(
             line.split()[1]
@@ -411,6 +450,7 @@ apt-get install -y docker.io openssh-server cephadm ceph-common \
 systemctl enable --now docker ssh chrony
 install -d -m 700 /root/.ssh /root/ceph-feature-smoke
 """, timeout=900, label=f"Installing Ceph and runtime packages on {name}")
+        self.sync_clocks()
         seed = self.nodes[0]
         registry = f"{self.ips[seed]}:5000"
         for name in self.nodes:
@@ -481,6 +521,31 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
         return wait_for(f"{module} endpoint", lambda:
                         self.ceph_json("mgr", "services").get(module))
 
+    def crash_reports(self):
+        # ls includes archived crashes and the full metadata. Never log raw
+        # crash reports, even in commands.log.
+        reports = json.loads(self.ceph("crash", "ls", "--format=json",
+                                       timeout=30, sensitive=True))
+        if not isinstance(reports, list):
+            raise ValueError("Expected a list of Ceph crash reports")
+        return [crash_summary(report) for report in reports]
+
+    def manager_diagnostics(self):
+        # The standard journal tail usually misses startup. Extract only
+        # exception types and Python frame locations from the initial manager.
+        journal = self.node(
+            self.nodes[0], "journalctl", "-b", "--no-pager", "-o", "cat",
+            "-u", "ceph-*@mgr.*", "--grep",
+            r"File .*\.py|Error:|Exception:|Exception calling",
+            timeout=30, sensitive=True)
+        return {
+            "frames": python_frames(journal)[:200],
+            "exceptions": re.findall(
+                r"\b(\w+(?:Error|Exception)):", journal)[:200],
+            "calls": re.findall(
+                r"Exception calling (\w+) on ([\w-]+)", journal)[:200],
+        }
+
     def diagnostics(self):
         probes = [("runner-memory", ["free", "-h"]),
                   ("runner-disk", ["df", "-h"]),
@@ -493,6 +558,7 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
                     ("journal", ["journalctl", "--no-pager", "-n", "1500",
                                  "-u", "ceph-*", "-u", "docker"]),
                     ("disks", ["lsblk", "-f"]),
+                    ("clock", ["chronyc", "tracking"]),
                     ("kernel", ["journalctl", "--no-pager", "-k",
                                 "-n", "300"]),
                     ("containers", ["docker", "ps", "-a"]),
@@ -506,6 +572,14 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
                 text = str(error)
             (self.output / f"{label}.txt").write_text(self.cmd.redact(text))
         if self.image:
+            for name, probe in (("crashes", self.crash_reports),
+                                ("manager-startup", self.manager_diagnostics)):
+                try:
+                    result = probe()
+                except Exception as error:
+                    result = {"unavailable": type(error).__name__}
+                (self.output / f"ceph-{name}.json").write_text(
+                    json.dumps(result, indent=2))
             for name, args in (
                     ("status", ["status"]), ("health", ["health", "detail"]),
                     ("hosts", ["orch", "host", "ls"]),
