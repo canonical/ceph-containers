@@ -122,6 +122,20 @@ Get Verified Crash Collector
 The local crash directory is empty
     [Arguments]    ${phase}
     ${collector}=    Get Verified Crash Collector
+    ${probe}=    Get File    ${CURDIR}/../scripts/rook_crash_access.py
+    ${access}=    Rook.Kubectl Json    exec    pod/${collector}[pod]    -c    ceph-crash    --
+    ...    python3    -c    ${probe}    timeout=10
+    Set To Dictionary    ${collector}    access=${access}
+    Rook.Write Json    ${EVIDENCE}/crash-collector-${phase}.json    ${collector}
+    # ceph-crash drops privileges on root startup. A root exec would test a different user.
+    Should Not Be Equal As Integers    ${access}[uid]    0    Crash collector probe ran as root.
+    FOR    ${path}    IN    spool    posted
+        ${dir}=    Set Variable    ${access}[${path}]
+        FOR    ${required}    IN    directory    read    write    search
+            Should Be Equal    ${dir}[${required}]    ${True}
+            ...    Crash collector cannot use ${path} (${required}) as ${access}[uid]:${access}[gid]. Image ceph account is ${access}[ceph_uid]:${access}[ceph_gid].
+        END
+    END
     # A new crash can be present on disk before ceph-crash posts the report.
     ${files}=    Rook.Kubectl    exec    pod/${collector}[pod]    -c    ceph-crash    --
     ...    find    /var/lib/ceph/crash    -type    f    -name    meta    -printf    .    timeout=10

@@ -281,6 +281,25 @@ def _simulate(command, args, fixture, fault):
             status["imageID"] = "sha256:" + "0" * 64
         items = [] if fault == "no-collector" else [collector]
         print(json.dumps({"items": items}))
+    elif args[:7] == ["exec", "pod/collector", "-c", "ceph-crash", "--",
+                      "python3", "-c"]:
+        scripts = Path(__file__).resolve().parents[1] / "scripts"
+        probe = scripts / "rook_crash_access.py"
+        if args[7:] != [probe.read_text()]:
+            raise ValueError("unexpected collector access probe")
+        phase = ("after-io" if (root / "rados-readback").exists()
+                 else "before-io")
+        uid = {"collector-denied": 167, "collector-root": 0}.get(fault, 64045)
+        access = {"read": True, "write": True, "search": True,
+                  "directory": True}
+        if fault == "collector-denied":
+            access = dict.fromkeys(access, False)
+        posted = access.copy()
+        if fault == f"posted-readonly-{phase}":
+            posted["write"] = False
+        print(json.dumps({"uid": uid, "gid": uid, "ceph_uid": 64045,
+                          "ceph_gid": 64045, "spool": access,
+                          "posted": posted}))
     elif args == ["exec", "pod/collector", "-c", "ceph-crash", "--",
                   "find", "/var/lib/ceph/crash", "-type", "f", "-name",
                   "meta", "-printf", "."]:

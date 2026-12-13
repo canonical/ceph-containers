@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import rook_crash_access  # noqa: E402
 import rook_smoke  # noqa: E402
 
 
@@ -113,6 +114,25 @@ class RookWorkloadTests(unittest.TestCase):
         self.pods["items"].pop()
         with self.assertRaises(ValueError):
             rook_smoke.check_pods(self.image, self.pods)
+
+
+class DirectoryMetadataTests(unittest.TestCase):
+    def test_reports_directory_owner_and_mode(self):
+        directory = Path(__file__).parent
+        meta = directory.stat()
+        result = rook_crash_access.directory(directory)
+        self.assertTrue(result["directory"])
+        self.assertEqual(result["uid"], meta.st_uid)
+        self.assertEqual(result["gid"], meta.st_gid)
+        self.assertEqual(result["mode"], f"{meta.st_mode & 0o7777:04o}")
+
+    def test_missing_path_has_no_invented_owner(self):
+        missing = Path(__file__) / "not-a-directory"
+        result = rook_crash_access.directory(missing)
+        self.assertFalse(result["directory"])
+        self.assertFalse(result["search"])
+        self.assertIn("error", result)
+        self.assertNotIn("uid", result)
 
 
 class RookHealthTests(unittest.TestCase):

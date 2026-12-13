@@ -95,8 +95,13 @@ by ID and retained in the evidence. An active CephX warning, an unexpected
 mute or warning, a crash report or a daemon container restart fails the
 suite. The collector must run the pinned image. Robot checks both
 `ceph crash ls` and the collector's local crash directory before and after
-I/O. The `crash-collector-*.json` records contain the pod identity, runtime
-image and count of local crash files. The RADOS case verifies every byte of a uniquely named
+I/O. Robot runs a read-only Python 3 probe as the collector. The collector
+must be non-root and able to read, write and traverse both the crash directory
+and its `posted` subdirectory. Moving a submitted report needs access to both.
+The `crash-collector-*.json` records retain the pod identity, runtime image,
+process and image account IDs, and directory permissions even when access
+fails. The local crash count is present only after a successful scan.
+The RADOS case verifies every byte of a uniquely named
 `qualification-*` object, which stays in the disposable pool.
 
 ```sh

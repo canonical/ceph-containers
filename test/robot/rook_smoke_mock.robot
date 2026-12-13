@@ -61,8 +61,8 @@ Deployment And Cluster Mismatches Prevent RADOS Writes
     ...    operator     Unexpected Rook operator image
     ...    operator-rollout          Rook operator rollout timed out
     ...    operator-unavailable      Rook operator has no available replica
-        ...    no-collector              expected one Rook crash collector
-        ...    wrong-collector           crash collector image mismatch
+    ...    no-collector              expected one Rook crash collector
+    ...    wrong-collector           crash collector image mismatch
     ...    operator-running-image    rook-ceph-operator-fixture/rook-ceph-operator: expected
     ...    operator-version           Wrong running Rook operator version
     ...    operator-unready-pod        rook-ceph-operator-fixture/rook-ceph-operator is not running and ready
@@ -146,6 +146,27 @@ Local Crash Files Fail Qualification Even When The Cluster List Is Empty
         And File Should Exist    ${fixture}[root]/crash-collector-${phase}.json
     END
 
+An Inaccessible Spool Leaves Permission Evidence And Prevents RADOS Writes
+    Given a disposable command fixture for squid
+    When the two Rook smoke phases run    collector-denied
+    Then qualification fails with    Crash collector cannot use spool
+    And the collector access evidence records    before-io    167    spool    ${False}
+    And the fixture contains no RADOS object
+
+An Unusable Posted Directory Fails Even With No Reports To Move
+    FOR    ${phase}    IN    before-io    after-io
+        Given a disposable command fixture for quincy
+        When the two Rook smoke phases run    posted-readonly-${phase}
+        Then qualification fails with    Crash collector cannot use posted
+        And the collector access evidence records    ${phase}    64045    posted    ${False}
+    END
+
+A Root Probe Cannot Certify An Unprivileged Collector
+    Given a disposable command fixture for tentacle
+    When the two Rook smoke phases run    collector-root
+    Then qualification fails with    Crash collector probe ran as root
+    And the fixture contains no RADOS object
+
 An Operator That Becomes Unavailable During I/O Fails Qualification
     Given a disposable command fixture for tentacle
     When the two Rook smoke phases run    operator-unavailable-after-io
@@ -191,12 +212,22 @@ The evidence identifies the requested image in all five workloads
         END
     END
 
+The collector access evidence records
+    [Arguments]    ${phase}    ${uid}    ${path}    ${writable}
+    ${raw}=    Get File    ${fixture}[root]/crash-collector-${phase}.json
+    ${collector}=    Evaluate    json.loads($raw)    json
+    Should Be Equal As Integers    ${collector}[access][uid]    ${uid}
+    Should Be Equal As Integers    ${collector}[access][ceph_uid]    64045
+    Should Be Equal    ${collector}[access][${path}][write]    ${writable}
+    Should Not Contain    ${raw}    "crash_files"
+
 The pinned collector found no local crash files
     FOR    ${phase}    IN    before-io    after-io
         ${raw}=    Get File    ${fixture}[root]/crash-collector-${phase}.json
         ${collector}=    Evaluate    json.loads($raw)    json
         Should Be Equal    ${collector}[image]    ${fixture}[image]
         Should Be Equal As Integers    ${collector}[crash_files]    0
+        Should Be Equal    ${collector}[access][posted][write]    ${True}
     END
 
 The evidence records both Kubernetes versions
