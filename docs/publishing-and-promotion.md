@@ -97,10 +97,16 @@ The release branch supplies the Edge image and inventory receipt.
 | --- | --- | --- | --- | --- | --- |
 | tentacle | `main` | 20.2.1+ in 20.2 | Ubuntu 26.04 | v1.20.11 | v1.35.0 |
 | squid | `stable/squid` | 19.2.3 | Ubuntu 24.04 | v1.19.11 | v1.35.0 |
-| quincy | `stable/quincy` | 17.2.x | Ubuntu 22.04 | v1.12.8 | v1.28.15 |
+| quincy | `stable/quincy` | 17.2.x | Ubuntu 22.04 | v1.12.8 | v1.35.0 |
 
-The Quincy pair exercises historical compatibility. Upstream maintenance
-has ended for this pairing. Its publisher uses a single Edge alias and an
+Quincy uses an experimental test cluster outside the
+[Rook support matrix](https://rook.io/docs/rook/latest-release/Getting-Started/maintenance-and-support/).
+Rook 1.12 lists Kubernetes through 1.28. The disposable test uses 1.35
+to exercise the same built-in collector admission policy on all three
+lines. A pass shows compatibility with this fixture only. It does not
+establish upstream support for a production deployment.
+
+The Quincy publisher uses a single Edge alias and an
 attempt-specific receipt. For a partial rerun, the receipt still identifies
 the attempt that created the draft. The resolver checks the build, admission
 and publication jobs across attempts of the same run. The build artifact ID,

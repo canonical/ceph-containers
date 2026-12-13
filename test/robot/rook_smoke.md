@@ -70,7 +70,13 @@ This profile excludes the Rook metrics stack. The live suite rejects an
 unexpected exporter Deployment or a missing opt-out. Keep the crash
 collector enabled on every line.
 
-### Tentacle and Squid on Kubernetes 1.35
+### Disposable clusters on Kubernetes 1.35
+
+The Quincy fixture uses Rook v1.12.8 outside its documented Kubernetes
+range. Treat it as a compatibility experiment. The [Rook support
+matrix](https://rook.io/docs/rook/latest-release/Getting-Started/maintenance-and-support/)
+lists 1.28 as its newest Kubernetes version. Even Rook 1.15, the last
+series listing Quincy, only covers Kubernetes through 1.31.
 
 The stock Rook collector starts as 167:167. The Ubuntu `ceph` account
 and crash directories use 64045:64045. For these disposable clusters
@@ -81,10 +87,26 @@ that you administer. The setup creates cluster-scoped policy objects and
 uses server-side Pod dry runs under both your identity and the ReplicaSet
 controller identity. Do not run it on a shared cluster.
 
+For the Docker driver prepare the two blank OSDs before starting
+Minikube. These commands are for a fresh disposable VM only.
+
 ```sh
+sudo modprobe nbd
+sudo modprobe rbd
+osds=$(mktemp -d)
+devices=()
+for i in 1 2; do
+    truncate -s 6G "$osds/disk-$i.img"
+    devices+=("$(sudo losetup --find --show "$osds/disk-$i.img")")
+done
+export ROOK_CEPH_DEVICES="${devices[0]},${devices[1]}" ALLOW_LOOP_DEVICES=true
 minikube start --driver=docker --kubernetes-version=v1.35.0 --cpus=2 --memory=6g \
   --extra-config=apiserver.feature-gates=MutatingAdmissionPolicy=true \
   --extra-config=apiserver.runtime-config=admissionregistration.k8s.io/v1beta1=true
+for device in "${devices[@]}"; do
+    docker exec minikube test -b "$device" &&
+        test "$(stat -c '%t:%T' "$device")" = "$(docker exec minikube stat -c '%t:%T' "$device")" || exit 1
+done
 ```
 
 Create the Rook namespace, CRDs and RBAC from the release selected by
@@ -104,49 +126,6 @@ on existing volumes or permissions on the host. Keep `collector.yaml`
 and the Robot reports in `collector-unlabelled/` and `collector-policy/`
 under the evidence directory. Destroy the disposable cluster after use.
 
-### Historical Quincy fixture on Kubernetes 1.28
-
-Kubernetes v1.28.15 lacks the native mutation API. This disposable
-fixture runs a temporary admission webhook for the same two fields.
-It tests compatibility with Rook v1.12.8. This combination is outside
-current upstream support. The webhook is a test fixture and has no
-production deployment instructions.
-
-Use the same prerequisites as above with kubectl v1.28.15 and a fresh
-default Minikube profile on a dedicated Linux VM. Use the Docker driver
-and the Minikube v1.38.1 node image with Python 3, OpenSSL and timeout.
-The local account needs Docker access. The renderer uses PyYAML via uv.
-
-```sh
-sudo modprobe nbd
-sudo modprobe rbd
-osds=$(mktemp -d)
-devices=()
-for i in 1 2; do
-    truncate -s 6G "$osds/disk-$i.img"
-    devices+=("$(sudo losetup --find --show "$osds/disk-$i.img")")
-done
-export ROOK_CEPH_DEVICES="${devices[0]},${devices[1]}" ALLOW_LOOP_DEVICES=true
-minikube start --driver=docker --kubernetes-version=v1.28.15 --cpus=2 --memory=6g
-for device in "${devices[@]}"; do
-    docker exec minikube test -b "$device" &&
-        test "$(stat -c '%t:%T' "$device")" = "$(docker exec minikube stat -c '%t:%T' "$device")" || exit 1
-done
-# Create the Quincy Rook CRDs, namespace and RBAC as in the CI workflow.
-test/robot/setup-rook-collector "$evidence"
-```
-
-The helper checks the node version, profile and boot ID. It starts an
-unprivileged process on a random loopback port inside Minikube. The
-webhook receives no Kubernetes credentials. Its ephemeral TLS key stays
-inside the node. Kubernetes selects Pod requests using the same namespace,
-owner, controller, command and image conditions as the 1.35 fixture.
-The validating webhook rejects an unexpected identity. Keep both hooks
-running during the test and retain the same Robot admission reports as
-above. The listener expires after 45 minutes. A remaining configuration
-will deny new matching Pods after expiry. Destroy the disposable profile
-as soon as the test is complete and discard its VM along with both test disks.
-
 ## Live cluster
 
 Use a disposable single-node cluster provisioned with the versions and image
@@ -158,8 +137,7 @@ two OSD deployments, toolbox and one crash collector. Set
 test manifests disable the collector, which can leave the cluster crash
 list empty even when the node has crash files. Provisioning CI requires root on
 its disposable runner. Use the release-matched `kubectl` for provisioning and
-validation. The preflight record selects v1.28.15 for Quincy and v1.35.0 for
-Squid and Tentacle. The local context needs permission to read and watch
+validation. The preflight record selects v1.35.0 for all three lines. The local context needs permission to read and watch
 resources and exec into the operator, toolbox and crash collector. The toolbox needs read
 access to Ceph status and crash reports and read/write access to `replicapool`.
 [CI provisioning steps](../../.github/workflows/rook_image_smoke.yaml)

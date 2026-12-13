@@ -12,7 +12,7 @@ import tempfile
 
 # Independent fixture observations for the three deployments.
 VERSIONS = {
-    "quincy": ("17.2.9", "v1.12.8", "v1.28.15"),
+    "quincy": ("17.2.9", "v1.12.8", "v1.35.0"),
     "squid": ("19.2.3", "v1.19.11", "v1.35.0"),
     "tentacle": ("20.2.4", "v1.20.11", "v1.35.0"),
 }
@@ -238,7 +238,7 @@ def _simulate(command, args, fixture, fault):
     if args == ["--request-timeout=10s", "version", "-o", "json"]:
         version = fixture["kubernetes"]
         client = "v1.37.3" if fault == "client" else version
-        server = "v1.35.0" if fault == "server" else version
+        server = "v1.28.15" if fault == "server" else version
         print(json.dumps({
             "clientVersion": {"gitVersion": client},
             "serverVersion": {"gitVersion": server},

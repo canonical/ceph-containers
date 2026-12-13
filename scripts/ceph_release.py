@@ -45,7 +45,7 @@ RELEASES = {
         "stable/quincy",
         r"17\.2\.[0-9]+",
         "v1.12.8",
-        "v1.28.15",
+        "v1.35.0",
         ("quincy-edge",),
         ("quincy-beta",),
     ),

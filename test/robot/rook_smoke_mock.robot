@@ -40,7 +40,7 @@ An Absent Deployment Fails Qualification Before RADOS Writes
 Client And Server Version Mismatches Fail Before Workload Rollouts
     FOR    ${fault}    ${reason}    ${field}    ${actual}    IN
     ...    client    Unexpected kubectl client version      clientVersion    v1.37.3
-    ...    server    Unexpected Kubernetes server version    serverVersion    v1.35.0
+    ...    server    Unexpected Kubernetes server version    serverVersion    v1.28.15
         Given a disposable command fixture for quincy
         When the two Rook smoke phases run    ${fault}
         Then qualification fails with    ${reason}
