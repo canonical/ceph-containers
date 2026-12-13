@@ -96,7 +96,10 @@ Inspect `ceph-health-samples.jsonl` for each decision, including the check
 IDs, crash count and hosts with local crash files. Teardown also saves
 `ceph-health.json`, `ceph-crashes.json`, `ceph-manager-startup.json` and
 each VM's clock tracking data. The crash summaries and manager diagnostics
-omit raw exception messages, source lines and local variables.
+omit raw exception messages, source lines and local variables. Empty
+lists in `ceph-manager-startup.json` mean the initial manager journal
+contained no matching diagnostics. An `unavailable` entry means the
+probe could not read any manager logs.
 
 To exercise the health decision locally without LXD, use the
 [release suite prerequisites](promotion/README.md) and run

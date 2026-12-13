@@ -582,11 +582,13 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
     def manager_diagnostics(self):
         # The standard journal tail usually misses startup. Extract only
         # exception types and Python frame locations from the initial manager.
+        # journalctl --grep exits 1 for no matches, hiding a clean startup.
+        # Keep the short-lived guest's journal out of the command log.
         journal = self.node(
-            self.nodes[0], "journalctl", "-b", "--no-pager", "-o", "cat",
-            "-u", "ceph-*@mgr.*", "--grep",
-            r"File .*\.py|Error:|Exception:|Exception calling",
-            timeout=30, sensitive=True)
+            self.nodes[0], "journalctl", "-b", "--no-pager", "--quiet",
+            "-o", "cat", "-u", "ceph-*@mgr.*", timeout=30, sensitive=True)
+        if not journal.strip():
+            raise RuntimeError("No manager journal entries available")
         return {
             "frames": python_frames(journal)[:200],
             "exceptions": re.findall(

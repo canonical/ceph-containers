@@ -488,6 +488,27 @@ class SmokeTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     cluster.crash_reports()
 
+    def test_manager_journal_distinguishes_clean_and_unavailable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cluster = smoke.Cluster(None, Path(tmp))
+            cluster.node = mock.Mock(return_value="manager started\n")
+            self.assertEqual(cluster.manager_diagnostics(),
+                             {"frames": [], "exceptions": [], "calls": []})
+            self.assertNotIn("--grep", cluster.node.call_args.args)
+            self.assertTrue(cluster.node.call_args.kwargs["sensitive"])
+            cluster.node.return_value = ""
+            with self.assertRaises(RuntimeError):
+                cluster.manager_diagnostics()
+            cluster.node.return_value = (
+                '  File "/private/module.py", line 7, in start\n'
+                'AttributeError: private data\n'
+                'Exception calling notify on balancer\n')
+            self.assertEqual(cluster.manager_diagnostics(), {
+                "frames": [("module.py", "7", "start")],
+                "exceptions": ["AttributeError"],
+                "calls": [("notify", "balancer")],
+            })
+
     def test_health_sample_combines_cluster_and_each_guest_spool(self):
         with tempfile.TemporaryDirectory() as tmp:
             cluster = smoke.Cluster(None, Path(tmp))
