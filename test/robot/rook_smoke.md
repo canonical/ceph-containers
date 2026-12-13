@@ -56,6 +56,13 @@ Beta tests a fresh cluster on one manifest. There is no upgrade in this
 suite. Its Rook checks cover cluster membership, daemon identity, crashes,
 health and RADOS. Cephadm tests the Prometheus manager endpoint separately.
 
+For Tentacle, leave the exporter enabled on its default port 9926. After
+RADOS readback, the suite verifies the ready exporter's image digest and
+queries its local metrics endpoint. Both OSD socket gauges must be up.
+The report directory contains the observed image and gauges in
+`exporter.json`. This covers the exporter itself. It does not deploy a
+Prometheus server or test scraping from a remote client.
+
 On Squid set `spec.monitoring.metricsDisabled: true` in the CephCluster
 **before** creation. The Noble image has no `ceph-exporter` executable.
 Setting `monitoring.enabled: false` alone still creates the exporter Pod.

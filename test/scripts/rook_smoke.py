@@ -101,16 +101,47 @@ def check_operator_pod(image, pods):
 
 
 def check_collector(image, pods):
-    # A single-node qualification must have exactly one active collector.
+    return _check_single_pod(image, pods, "ceph-crash", "crash collector")
+
+
+def check_exporter(image, pods):
+    return _check_single_pod(image, pods, "ceph-exporter", "exporter")
+
+
+def _check_single_pod(image, pods, container, role):
     if len(pods["items"]) != 1:
-        raise ValueError("expected one Rook crash collector")
+        raise ValueError(f"expected one Rook {role}")
     pod = pods["items"][0]
-    name, requested, status = _running_container(pod, "ceph-crash")
+    name, requested, status = _running_container(pod, container)
     image_id = status.get("imageID", "")
     observed = image_id.removeprefix("docker-pullable://")
     if requested != image or observed != image:
-        raise ValueError(f"{name}: crash collector image mismatch")
+        raise ValueError(f"{name}: {role} image mismatch")
     return {"pod": name, "image": requested, "imageID": image_id}
+
+
+def exporter_socket_samples(pod):
+    # Only keep socket gauges. The full metrics response can be very large.
+    script = (
+        "from urllib.request import urlopen\n"
+        "with urlopen('http://127.0.0.1:9926/metrics', timeout=5) as reply:\n"
+        "    for line in reply:\n"
+        "        if line.startswith(b'ceph_daemon_socket_up{'):\n"
+        "            print(line.decode().strip())"
+    )
+    result = kubectl("exec", f"pod/{pod}", "-c", "ceph-exporter", "--",
+                     "python3", "-c", script, timeout=12)
+    sockets = {}
+    for line in result.splitlines():
+        labels, value = line.split("}", 1)
+        match = re.search(r'(?:[{]|,)ceph_daemon="(?:ceph-)?(osd[.]\d+)"'
+                          r'(?:,|$)', labels)
+        if match:
+            osd = match.group(1)
+            if osd in sockets:
+                raise ValueError(f"duplicate exporter sample for {osd}")
+            sockets[osd] = float(value)
+    return sockets
 
 
 def check_pods(image, pods):

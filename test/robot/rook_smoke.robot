@@ -46,6 +46,7 @@ RADOS Returns The Exact Payload And The Qualified Cluster Remains Healthy
     And membership, health and daemon versions converge    after-io
     And the available operator runs the approved image and version    after-io
     And the five verified Ceph workloads still run the pinned manifest
+    And the Tentacle exporter reports both OSD sockets up
 
 *** Keywords ***
 The request names a release and a pinned canonical image
@@ -103,6 +104,21 @@ The deployment uses the release monitoring profile
     Should Be Equal    ${disabled}    true    Squid requires the no-metrics fixture.
     ${exporters}=    Rook.Kubectl    get    deployment    -l    app=rook-ceph-exporter    -o    name
     Should Be Empty    ${exporters}    The Squid fixture unexpectedly requested ceph-exporter.
+
+The Tentacle exporter reports both OSD sockets up
+    IF    $LINE != 'tentacle'    RETURN
+    Wait Until Keyword Succeeds    ${DEPLOYMENT_WAIT}    ${POLL_INTERVAL}    Check Tentacle Exporter
+
+Check Tentacle Exporter
+    ${pods}=    Rook.Kubectl Json    get    pods    -l    app=rook-ceph-exporter    -o    json    timeout=10
+    ${exporter}=    Rook.Check Exporter    ${IMAGE}    ${pods}
+    ${samples}=    Rook.Exporter Socket Samples    ${exporter}[pod]
+    Set To Dictionary    ${exporter}    samples=${samples}
+    Rook.Write Json    ${EVIDENCE}/exporter.json    ${exporter}
+    FOR    ${osd}    IN    osd.0    osd.1
+        Dictionary Should Contain Key    ${samples}    ${osd}    Missing exporter gauge for ${osd}.
+        Should Be Equal As Numbers    ${samples}[${osd}]    1    The exporter did not report ${osd} up.
+    END
 
 The available operator runs the approved image and version
     [Arguments]    ${phase}

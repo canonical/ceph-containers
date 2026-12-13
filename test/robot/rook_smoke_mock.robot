@@ -16,6 +16,11 @@ Each Approved Release Passes Both Phases And Produces Evidence
         And the evidence identifies the available operator and its running version
         And the pinned collector found no local crash files
         And the evidence identifies the requested image in all five workloads
+        IF    $line == 'tentacle'
+            And File Should Exist    ${fixture}[root]/exporter.json
+        ELSE
+            And File Should Not Exist    ${fixture}[root]/exporter.json
+        END
     END
 
 Quincy Rolls Out A Workload That Appears After The First Lookup
@@ -144,6 +149,19 @@ Local Crash Files Fail Qualification Even When The Cluster List Is Empty
         When the two Rook smoke phases run    local-crash-${phase}
         Then qualification fails with    Found 1 local Ceph crash files
         And File Should Exist    ${fixture}[root]/crash-collector-${phase}.json
+    END
+
+Tentacle Rejects A Broken Exporter Even When RADOS Passed
+    FOR    ${fault}    ${reason}    IN
+    ...    exporter-absent    expected one Rook exporter
+    ...    exporter-down      ceph-exporter is not running and ready
+    ...    exporter-image     exporter image mismatch
+    ...    exporter-metric    The exporter did not report osd.1 up
+    ...    exporter-missing-gauge    Missing exporter gauge for osd.1
+        Given a disposable command fixture for tentacle
+        When the two Rook smoke phases run    ${fault}
+        Then qualification fails with    ${reason}
+        And File Should Exist    ${fixture}[root]/rados-readback
     END
 
 Squid Rejects An Unexpected Metrics Stack Before RADOS Writes

@@ -277,6 +277,27 @@ def _simulate(command, args, fixture, fault):
         _deployments(args, root, fault)
     elif args == ["get", "pods", "-l", f"app={OPERATOR}", "-o", "json"]:
         print(json.dumps(_operator_pods(rook, fault)))
+    elif args == ["get", "pods", "-l", "app=rook-ceph-exporter", "-o", "json"]:
+        exporter = _pods(image, "")["items"][0]
+        exporter["metadata"]["name"] = "exporter"
+        exporter["spec"]["containers"][0]["name"] = "ceph-exporter"
+        status = exporter["status"]["containerStatuses"][0]
+        status["name"] = "ceph-exporter"
+        if fault == "exporter-image":
+            status["imageID"] = "sha256:" + "0" * 64
+        if fault == "exporter-down":
+            status["ready"] = False
+        items = [] if fault == "exporter-absent" else [exporter]
+        print(json.dumps({"items": items}))
+    elif args[:7] == ["exec", "pod/exporter", "-c", "ceph-exporter", "--",
+                      "python3", "-c"] and "127.0.0.1:9926/metrics" in args[7]:
+        for osd in (0, 1):
+            if fault == "exporter-missing-gauge" and osd == 1:
+                continue
+            up = int(not (fault == "exporter-metric" and osd == 1))
+            print('ceph_daemon_socket_up{ceph_daemon="ceph-osd.'
+                  + str(osd) + '",hostname="minikube"} ' + str(up))
+        print('ceph_daemon_socket_up{ceph_daemon="ceph-osd.10"} 1')
     elif args == ["get", "pods", "-l", "app=rook-ceph-crashcollector",
                   "-o", "json"]:
         collector = _pods(image, "")["items"][0]
