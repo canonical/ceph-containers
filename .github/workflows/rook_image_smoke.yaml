@@ -58,6 +58,7 @@ jobs:
           github-token: ${{ github.token }}
           rook-version: ${{ env.ROOK_VERSION }}
           kubernetes-version: ${{ env.KUBERNETES_VERSION }}
+          collector-admission: ${{ env.KUBERNETES_VERSION == 'v1.35.0' && 'true' || 'false' }}
       - name: Record the Kubernetes client and server versions
         run: |
           kubectl --request-timeout=10s version -o json > "$RUNNER_TEMP/rook-smoke/kubernetes-versions.json"
@@ -86,6 +87,14 @@ jobs:
           sed -i -e 's/useAllDevices: true/useAllDevices: false/' \
                  -e '/^  crashCollector:$/,+1s/^    disable: true$/    disable: false/' \
                  -e 's/allowUnsupported: true/allowUnsupported: false/' "$examples/cluster-test.yaml"
+          if [[ "$LINE" == squid ]]; then
+            # Noble's Squid packages do not supply ceph-exporter.
+            sed -i '/^  monitoring:$/a\    metricsDisabled: true' "$examples/cluster-test.yaml"
+          fi
+          if [[ "$KUBERNETES_VERSION" == v1.35.0 ]]; then
+            # Install before Rook starts. Do not modify managed Deployments.
+            test/robot/setup-rook-collector "$RUNNER_TEMP/rook-smoke"
+          fi
           scripts/deploy-helper.sh deploy_operator_with_custom_image "$examples/operator.yaml" "docker.io/rook/ceph:$ROOK_VERSION"
           scripts/deploy-helper.sh deploy_cluster_with_custom_image "$examples/cluster-test.yaml" "$CEPH_IMAGE"
           scripts/deploy-helper.sh deploy_operator_with_custom_image "$examples/toolbox.yaml" "$CEPH_IMAGE"

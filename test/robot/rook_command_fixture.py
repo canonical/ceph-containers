@@ -252,6 +252,13 @@ def _simulate(command, args, fixture, fault):
         ):
             raise ValueError(f"unsupported wait arguments {args}")
         return
+    elif args == ["get", "cephcluster/my-cluster", "-o",
+                  "jsonpath={.spec.monitoring.metricsDisabled}"]:
+        print("false" if fault == "metrics-enabled" else "true")
+    elif args == ["get", "deployment", "-l", "app=rook-ceph-exporter",
+                  "-o", "name"]:
+        if fault == "stray-exporter":
+            print("deployment.apps/rook-ceph-exporter-minikube")
     elif args[:2] == ["get", "cephcluster/my-cluster"]:
         print(image if fault != "cluster" else "ghcr.io/canonical/ceph:latest")
     elif args == ["get", f"deployment/{OPERATOR}", "-o", "json"]:
@@ -297,7 +304,10 @@ def _simulate(command, args, fixture, fault):
         posted = access.copy()
         if fault == f"posted-readonly-{phase}":
             posted["write"] = False
-        print(json.dumps({"uid": uid, "gid": uid, "ceph_uid": 64045,
+        gid = 167 if fault == "wrong-gid" else uid
+        if fault == "wrong-uid":
+            uid = 167
+        print(json.dumps({"uid": uid, "gid": gid, "ceph_uid": 64045,
                           "ceph_gid": 64045, "spool": access,
                           "posted": posted}))
     elif args == ["exec", "pod/collector", "-c", "ceph-crash", "--",

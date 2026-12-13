@@ -146,6 +146,26 @@ Local Crash Files Fail Qualification Even When The Cluster List Is Empty
         And File Should Exist    ${fixture}[root]/crash-collector-${phase}.json
     END
 
+Squid Rejects An Unexpected Metrics Stack Before RADOS Writes
+    FOR    ${fault}    ${reason}    IN
+    ...    metrics-enabled    Squid requires the no-metrics fixture
+    ...    stray-exporter     The Squid fixture unexpectedly requested ceph-exporter
+        Given a disposable command fixture for squid
+        When the two Rook smoke phases run    ${fault}
+        Then qualification fails with    ${reason}
+        And the fixture contains no RADOS object
+    END
+
+Directory Access Alone Cannot Certify A Different Collector Account
+    FOR    ${fault}    ${reason}    IN
+    ...    wrong-uid    Collector UID differs from the image account
+    ...    wrong-gid    Collector GID differs from the image account
+        Given a disposable command fixture for tentacle
+        When the two Rook smoke phases run    ${fault}
+        Then qualification fails with    ${reason}
+        And the fixture contains no RADOS object
+    END
+
 An Inaccessible Spool Leaves Permission Evidence And Prevents RADOS Writes
     Given a disposable command fixture for squid
     When the two Rook smoke phases run    collector-denied

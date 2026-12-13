@@ -27,6 +27,7 @@ An Available Rook Operator Runs The Approved Version And Deploys The Pinned Ceph
     Given the candidate passed manifest preflight
     When Rook brings the operator, cluster, pool and five workloads online
     Then the cluster requests the pinned Ceph image
+    And the deployment uses the release monitoring profile
     And the available operator runs the approved image and version    before-io
     And the node has an active crash collector
     And the ready monitor, manager, two OSDs and toolbox run the pinned manifest
@@ -96,6 +97,13 @@ The cluster requests the pinned Ceph image
     ${cluster}=    Rook.Kubectl    get    cephcluster/my-cluster    -o    jsonpath={.spec.cephVersion.image}
     Should Be Equal    ${cluster}    ${IMAGE}    CephCluster does not request the pinned manifest.
 
+The deployment uses the release monitoring profile
+    IF    $LINE != 'squid'    RETURN
+    ${disabled}=    Rook.Kubectl    get    cephcluster/my-cluster    -o    jsonpath={.spec.monitoring.metricsDisabled}
+    Should Be Equal    ${disabled}    true    Squid requires the no-metrics fixture.
+    ${exporters}=    Rook.Kubectl    get    deployment    -l    app=rook-ceph-exporter    -o    name
+    Should Be Empty    ${exporters}    The Squid fixture unexpectedly requested ceph-exporter.
+
 The available operator runs the approved image and version
     [Arguments]    ${phase}
     ${deployment}=    Rook.Kubectl Json    get    deployment/rook-ceph-operator    -o    json
@@ -136,6 +144,8 @@ The local crash directory is empty
             ...    Crash collector cannot use ${path} (${required}) as ${access}[uid]:${access}[gid]. Image ceph account is ${access}[ceph_uid]:${access}[ceph_gid].
         END
     END
+    Should Be Equal As Integers    ${access}[uid]    ${access}[ceph_uid]    Collector UID differs from the image account.
+    Should Be Equal As Integers    ${access}[gid]    ${access}[ceph_gid]    Collector GID differs from the image account.
     # A new crash can be present on disk before ceph-crash posts the report.
     ${files}=    Rook.Kubectl    exec    pod/${collector}[pod]    -c    ceph-crash    --
     ...    find    /var/lib/ceph/crash    -type    f    -name    meta    -printf    .    timeout=10

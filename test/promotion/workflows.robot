@@ -108,12 +108,19 @@ Cluster Setup Uses The Selected Kubernetes Version For Both Client And Server
     ${steps}=    Set Variable    ${workflow}[jobs][smoke][steps]
     ${setup}=    Evaluate    next(s for s in $steps if s.get("uses") == "./.github/workflows/canary-test-config")
     Should Be Equal    ${setup}[with][kubernetes-version]    \${{ env.KUBERNETES_VERSION }}
+    Should Be Equal    ${setup}[with][collector-admission]    \${{ env.KUBERNETES_VERSION == 'v1.35.0' && 'true' || 'false' }}
+    ${deploy}=    Evaluate    next(s for s in $steps if 'deploy_cluster_with_custom_image' in s.get('run', ''))['run']
+    Should Be True    $deploy.index('setup-rook-collector') < $deploy.index('deploy_operator_with_custom_image')
+    Should Contain    ${deploy}    metricsDisabled: true
     ${commands}=    The Canary Setup Steps
     ${client}=    Evaluate    next(s for s in $commands if "kubectl.sha256" in s.get("run", ""))
     ${server}=    Evaluate    next(s for s in $commands if "actions-setup-minikube@" in s.get("uses", ""))
     Should Be True    $commands.index($client) < $commands.index($server)
     Should Be Equal    ${client}[env][KUBERNETES_VERSION]    \${{ inputs.kubernetes-version }}
     Should Be Equal    ${server}[with][kubernetes version]    \${{ inputs.kubernetes-version }}
+    Should Contain    ${server}[with][start args]    inputs.collector-admission == 'true'
+    Should Contain    ${server}[with][start args]    --extra-config=apiserver.feature-gates=MutatingAdmissionPolicy=true
+    Should Contain    ${server}[with][start args]    --extra-config=apiserver.runtime-config=admissionregistration.k8s.io/v1beta1=true
     Should Contain    ${client}[run]    sha256sum --check
     Should Contain    ${client}[run]    GITHUB_PATH
 

@@ -14,7 +14,7 @@ registry credentials.
 ```sh
 out=$(mktemp -d)
 uvx --from robotframework==7.5.1 robot --dryrun \
-    --outputdir "$out/dryrun" test/robot/rook_smoke.robot
+    --outputdir "$out/dryrun" test/robot/{rook_smoke,collector_policy}.robot
 ```
 
 Run the positive and negative cases using local `crane` and `kubectl`
@@ -49,6 +49,57 @@ cat "$evidence/preflight.json"
 Preflight verifies the manifest bytes, media type, OS, architecture and Ceph
 labels before CI provisions any cluster. Its record binds the image and line
 to the approved Ceph, Rook and Kubernetes versions.
+
+## Disposable cluster setup
+
+Beta tests a fresh cluster on one manifest. There is no upgrade in this
+suite. Its Rook checks cover cluster membership, daemon identity, crashes,
+health and RADOS. Cephadm tests the Prometheus manager endpoint separately.
+
+On Squid set `spec.monitoring.metricsDisabled: true` in the CephCluster
+**before** creation. The Noble image has no `ceph-exporter` executable.
+Setting `monitoring.enabled: false` alone still creates the exporter Pod.
+This profile excludes the Rook metrics stack. The live suite rejects an
+unexpected exporter Deployment or a missing opt-out. Keep the crash
+collector enabled on every line.
+
+### Tentacle and Squid on Kubernetes 1.35
+
+The stock Rook collector starts as 167:167. The Ubuntu `ceph` account
+and crash directories use 64045:64045. For these disposable clusters
+use the built-in [Kubernetes 1.35 admission API](https://v1-35.docs.kubernetes.io/docs/reference/access-authn-authz/mutating-admission-policy/).
+Use a fresh Linux VM, Docker, Minikube v1.38.1 and kubectl v1.35.0.
+The selected context must be an isolated single-node Minikube cluster
+that you administer. The setup creates cluster-scoped policy objects and
+uses server-side Pod dry runs under both your identity and the ReplicaSet
+controller identity. Do not run it on a shared cluster.
+
+```sh
+minikube start --driver=docker --kubernetes-version=v1.35.0 --cpus=2 --memory=6g \
+  --extra-config=apiserver.feature-gates=MutatingAdmissionPolicy=true \
+  --extra-config=apiserver.runtime-config=admissionregistration.k8s.io/v1beta1=true
+```
+
+Create the Rook namespace, CRDs and RBAC from the release selected by
+preflight. Before installing the operator, use the same setup command as CI.
+
+```sh
+kubectl config current-context
+test/robot/setup-rook-collector "$evidence"
+```
+
+The policy applies only to newly created ReplicaSet collector Pods in
+the opted-in `rook-ceph` namespace that match the pinned image, labels,
+container and command. It changes only the explicit 167:167 pair.
+Validation rejects an unexpected identity. Rook retains control of the
+Deployment and init containers. No change is made to the ROCK, ownership
+on existing volumes or permissions on the host. Keep `collector.yaml`
+and the Robot reports in `collector-unlabelled/` and `collector-policy/`
+under the evidence directory. Destroy the disposable cluster after use.
+
+Quincy uses Kubernetes v1.28.15, which lacks this mutation API. The setup
+does not install the policy there. The same runtime access and identity
+checks still apply. A stock collector without access fails qualification.
 
 ## Live cluster
 
