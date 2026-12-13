@@ -6,7 +6,11 @@
   under new IDs. It also checks artifact identity, duplicate receipts
   and ordering when historical inventory has expired.
 - `cephadm_image.robot` runs the live suite's source and mirror checks on
-  synthetic records, including a changed digest and an incorrect platform.
+  synthetic records, including a changed registry or local ROCK manifest
+  and an incorrect platform.
+- `evidence.robot` runs the qualification recorder and gate with simulated
+  client results. It checks the artifact IDs and producing attempts on a
+  partial rerun and rejects missing or invalid report references.
 - `cephadm_health.robot` runs the same final health check as the LXD suite.
   It covers clock convergence, persistent warnings, unexpected errors,
   archived reports, unuploaded crash files and missing evidence.

@@ -135,7 +135,7 @@ gh run watch "$run_id" --repo "$repo" --exit-status
 attempt=$(gh run view "$run_id" --repo "$repo" --json attempt --jq .attempt)
 gh run download "$run_id" --repo "$repo" \
     --name "$line-beta-qualification-$run_id-$attempt" --dir "qualification-$run_id-$attempt"
-jq '{subject,results,run}' "qualification-$run_id-$attempt/qualification.json"
+jq '{subject,results,reports,run}' "qualification-$run_id-$attempt/qualification.json"
 ```
 
 `qualification.json` names the exact manifest, edge revision, source commit,
@@ -144,6 +144,18 @@ edge run and rehearsal attempt. All three results (`resolve`, `cephadm` and
 `rook-image-smoke-*` with the Rook result, kubelet image IDs and Ceph daemon
 versions. Artifacts follow the repository's Actions retention settings. A new
 dispatch samples edge again.
+
+Read `reports.cephadm` and `reports.rook` for the immutable artifact ID
+and producing attempt of each client. On a partial rerun the attempts may
+differ. A missing upload is recorded as `null`. Successful qualification
+requires both reports with distinct IDs and valid attempts. Download a
+report by ID and open the archived Robot report locally.
+
+```sh
+record="qualification-$run_id-$attempt/qualification.json"
+id=$(jq -er '.reports.cephadm.artifact_id' "$record")
+gh api "repos/canonical/ceph-containers/actions/artifacts/$id/zip" > "cephadm-$id.zip"
+```
 
 Inspect `ceph-health-samples.jsonl` in the Cephadm archive. The final
 sample must show `HEALTH_OK`, no checks, zero crashes and no hosts with
