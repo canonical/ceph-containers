@@ -12,7 +12,7 @@ ${OTHER_IMAGE}          ghcr.io/canonical/ceph@sha256:00000000000000000000000000
 *** Test Cases ***
 The Approved Collector Changes Only Its Two IDs
     Given a stock Rook crash collector Pod review
-    When the API server dry-runs it as the ReplicaSet controller and as the administrator
+    When the API server observes the namespace opt-in
     Then only the collector UID and GID become 64045
 
 A Collector Already Using The Target IDs Passes Unchanged
@@ -66,6 +66,14 @@ A Namespace Without Opt-In Leaves Its Collector Unchanged
     Then the collector retains its original IDs and both review responses match
 
 *** Keywords ***
+The API server observes the namespace opt-in
+    Wait Until Keyword Succeeds    25 seconds    1 second    Dry Run The Newly Labelled Namespace
+
+Dry Run The Newly Labelled Namespace
+    The API server dry-runs it as the ReplicaSet controller and as the administrator
+    ${admitted}=    Admitted Pod    ${result}
+    Should Be Equal As Integers    ${admitted}[spec][containers][0][securityContext][runAsUser]    64045
+
 A stock Rook crash collector Pod review
     ${text}=    Get File    ${CURDIR}/collector-pod.json
     ${pod}=    Evaluate    json.loads($text.replace("__CEPH_IMAGE__", $IMAGE))    json

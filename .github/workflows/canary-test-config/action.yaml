@@ -11,6 +11,9 @@ inputs:
   kubernetes-version:
     description: Kubernetes release matching the selected Rook release
     default: "v1.35.0"
+  minikube-driver:
+    description: Use Docker to isolate the historical Quincy collector fixture
+    default: "none"
   collector-admission:
     description: Enable the built-in Pod mutation API on the disposable Beta cluster
     default: "false"
@@ -41,6 +44,7 @@ runs:
       with:
         minikube version: "v1.38.1"
         kubernetes version: ${{ inputs.kubernetes-version }}
+        driver: ${{ inputs.minikube-driver }}
         start args: >-
           --memory 6g --cpus=2 --addons ingress
           ${{ inputs.collector-admission == 'true' && '--extra-config=apiserver.feature-gates=MutatingAdmissionPolicy=true --extra-config=apiserver.runtime-config=admissionregistration.k8s.io/v1beta1=true' || '' }}

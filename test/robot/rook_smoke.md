@@ -97,9 +97,48 @@ on existing volumes or permissions on the host. Keep `collector.yaml`
 and the Robot reports in `collector-unlabelled/` and `collector-policy/`
 under the evidence directory. Destroy the disposable cluster after use.
 
-Quincy uses Kubernetes v1.28.15, which lacks this mutation API. The setup
-does not install the policy there. The same runtime access and identity
-checks still apply. A stock collector without access fails qualification.
+### Historical Quincy fixture on Kubernetes 1.28
+
+Kubernetes v1.28.15 lacks the native mutation API. This disposable
+fixture runs a temporary admission webhook for the same two fields.
+It tests compatibility with Rook v1.12.8. This combination is outside
+current upstream support. The webhook is a test fixture and has no
+production deployment instructions.
+
+Use the same prerequisites as above with kubectl v1.28.15 and a fresh
+default Minikube profile on a dedicated Linux VM. Use the Docker driver
+and the Minikube v1.38.1 node image with Python 3, OpenSSL and timeout.
+The local account needs Docker access. The renderer uses PyYAML via uv.
+
+```sh
+sudo modprobe nbd
+sudo modprobe rbd
+osds=$(mktemp -d)
+devices=()
+for i in 1 2; do
+    truncate -s 6G "$osds/disk-$i.img"
+    devices+=("$(sudo losetup --find --show "$osds/disk-$i.img")")
+done
+export ROOK_CEPH_DEVICES="${devices[0]},${devices[1]}" ALLOW_LOOP_DEVICES=true
+minikube start --driver=docker --kubernetes-version=v1.28.15 --cpus=2 --memory=6g
+for device in "${devices[@]}"; do
+    docker exec minikube test -b "$device" &&
+        test "$(stat -c '%t:%T' "$device")" = "$(docker exec minikube stat -c '%t:%T' "$device")" || exit 1
+done
+# Create the Quincy Rook CRDs, namespace and RBAC as in the CI workflow.
+test/robot/setup-rook-collector "$evidence"
+```
+
+The helper checks the node version, profile and boot ID. It starts an
+unprivileged process on a random loopback port inside Minikube. The
+webhook receives no Kubernetes credentials. Its ephemeral TLS key stays
+inside the node. Kubernetes selects Pod requests using the same namespace,
+owner, controller, command and image conditions as the 1.35 fixture.
+The validating webhook rejects an unexpected identity. Keep both hooks
+running during the test and retain the same Robot admission reports as
+above. The listener expires after 45 minutes. A remaining configuration
+will deny new matching Pods after expiry. Destroy the disposable profile
+as soon as the test is complete and discard its VM along with both test disks.
 
 ## Live cluster
 

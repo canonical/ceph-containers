@@ -3,16 +3,62 @@
 set -euo pipefail
 out=${1:?Pass the directory containing preflight.json}
 here=$(dirname "$(realpath "$0")")
-image=$(jq -er 'select(.kubernetes == "v1.35.0" and
-    (.line == "squid" or .line == "tentacle")) | .image' "$out/preflight.json")
+image=$(jq -er 'select((.kubernetes == "v1.35.0" and
+    (.line == "squid" or .line == "tentacle")) or
+    (.kubernetes == "v1.28.15" and .line == "quincy")) | .image' "$out/preflight.json")
+version=$(jq -er .kubernetes "$out/preflight.json")
 [[ "$image" =~ ^ghcr\.io/canonical/ceph@sha256:[0-9a-f]{64}$ ]]
-kubectl get nodes -o json | jq -e '
-    (.items | length) == 1 and
-    .items[0].metadata.labels["minikube.k8s.io/primary"] == "true" and
-    .items[0].status.nodeInfo.kubeletVersion == "v1.35.0"' >/dev/null
+node=$(kubectl get nodes -o json | jq -ce --arg version "$version" '
+    select((.items | length) == 1) | .items[0] |
+    select(.metadata.labels["minikube.k8s.io/primary"] == "true" and
+        .status.nodeInfo.kubeletVersion == $version)')
 
-sed "s|__CEPH_IMAGE__|$image|g" "$here/rook_collector.yaml.in" > "$out/collector.yaml"
+if [[ "$version" == v1.28.15 ]]; then
+    # The historical API supports webhook matchConditions but lacks native mutation.
+    # Only use the local Docker driver and the disposable default profile.
+    printf '%s' "$node" | jq -e '.metadata.name == "minikube"' >/dev/null
+    docker inspect minikube | jq -e '
+        .[0].Config.Labels["created_by.minikube.sigs.k8s.io"] == "true" and
+        .[0].HostConfig.NetworkMode != "host"' >/dev/null
+    endpoint=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+    docker inspect minikube | jq -e --arg url "$endpoint" '
+        .[0].NetworkSettings |
+        any(.Networks[]; ("https://" + .IPAddress + ":8443") == $url) or
+        any(.Ports["8443/tcp"][]?; .HostIp == "127.0.0.1" and
+            ("https://127.0.0.1:" + .HostPort) == $url)' >/dev/null
+    kubectl -n kube-system wait --timeout=90s --for=condition=Ready \
+        pod/kube-apiserver-minikube pod/kube-controller-manager-minikube
+    kubectl -n kube-system get pod/kube-apiserver-minikube -o json |
+        jq -e '.spec.hostNetwork == true' >/dev/null
+    kubectl -n kube-system get pod/kube-controller-manager-minikube -o json |
+        jq -e '.spec.containers[0].command | index("--use-service-account-credentials=true") != null' >/dev/null
+    guest=(docker exec --user 65534:65534 minikube)
+    boot_id=$(printf '%s' "$node" | jq -er .status.nodeInfo.bootID)
+    [[ "$("${guest[@]}" cat /proc/sys/kernel/random/boot_id)" == "$boot_id" ]]
+    dir=$("${guest[@]}" mktemp -d)
+    [[ "$dir" =~ ^/tmp/tmp\.[a-zA-Z0-9]+$ ]]
+    docker exec -i --user 65534:65534 -w "$dir" minikube sh -ec 'cat > serve.py' \
+        < "$here/../scripts/quincy_collector.py"
+    docker exec -d --user 65534:65534 -w "$dir" minikube sh -c \
+        'exec timeout 45m python3 -I serve.py > server.log 2>&1'
+    trap '"${guest[@]}" cat "$dir/server.log" > "$out/collector-server.log" || true' EXIT
+    for _ in {1..15}; do
+        if "${guest[@]}" test -s "$dir/endpoint.json"; then break; fi
+        sleep 1
+    done
+    "${guest[@]}" cat "$dir/endpoint.json" | uv run --no-project --with pyyaml==6.0.4 \
+        python "$here/../scripts/render_collector.py" "$image" > "$out/collector.yaml"
+else
+    sed "s|__CEPH_IMAGE__|$image|g" "$here/rook_collector.yaml.in" > "$out/collector.yaml"
+fi
 kubectl create -f "$out/collector.yaml"
+if [[ "$version" == v1.28.15 ]]; then
+    kubectl get -f "$out/collector.yaml" -o json | jq -e '
+        (.items | length) == 2 and
+        all(.items[]; (.webhooks | length) == 1 and
+            .webhooks[0].failurePolicy == "Fail" and
+            (.webhooks[0].matchConditions | length) == 2)' >/dev/null
+fi
 check_policy() {
     uvx --from robotframework==7.5.1 robot --variable "IMAGE:$image" \
         --outputdir "$out/$1" "$2" opt-in-off "$here/collector_policy.robot"
