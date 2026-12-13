@@ -4,15 +4,17 @@ Resource         ../robot/cephadm_health.resource
 Library          Collections
 
 *** Test Cases ***
-Temporary Clock Skew And Recovery May Converge
-    Given the cluster reports    HEALTH_WARN    MON_CLOCK_SKEW    PG_DEGRADED
+Temporary Clock Skew, Stale Service Records And Recovery May Converge
+    Given the cluster reports    HEALTH_WARN    MON_CLOCK_SKEW    PG_DEGRADED    CEPHADM_STRAY_DAEMON
     When Robot evaluates health with a clean follow-up available
     Then the health check passes after two samples
 
-Persistent Clock Skew Blocks Qualification
-    Given the cluster reports    HEALTH_WARN    MON_CLOCK_SKEW
-    When Robot evaluates health at the deadline
-    Then the health check fails immediately with    MON_CLOCK_SKEW
+Persistent Clock Skew Or Stray Daemons Block Qualification
+    FOR    ${id}    IN    MON_CLOCK_SKEW    CEPHADM_STRAY_DAEMON
+        Given the cluster reports    HEALTH_WARN    ${id}
+        When Robot evaluates health at the deadline
+        Then the health check fails immediately with    ${id}
+    END
 
 Unexpected Warnings And Errors Cannot Be Retried Away
     FOR    ${status}    ${check}    IN

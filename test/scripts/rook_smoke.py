@@ -100,6 +100,19 @@ def check_operator_pod(image, pods):
     return {"pod": name, "image": running, "imageID": image_id}
 
 
+def check_collector(image, pods):
+    # A single-node qualification must have exactly one active collector.
+    if len(pods["items"]) != 1:
+        raise ValueError("expected one Rook crash collector")
+    pod = pods["items"][0]
+    name, requested, status = _running_container(pod, "ceph-crash")
+    image_id = status.get("imageID", "")
+    observed = image_id.removeprefix("docker-pullable://")
+    if requested != image or observed != image:
+        raise ValueError(f"{name}: crash collector image mismatch")
+    return {"pod": name, "image": requested, "imageID": image_id}
+
+
 def check_pods(image, pods):
     observations = []
     counts = Counter()

@@ -74,6 +74,7 @@ jobs:
             kubectl wait --for=condition=Established crd/drivers.csi.ceph.io crd/operatorconfigs.csi.ceph.io --timeout=1m
           fi
           sed -i -e 's/useAllDevices: true/useAllDevices: false/' \
+                 -e '/^  crashCollector:$/,+1s/^    disable: true$/    disable: false/' \
                  -e 's/allowUnsupported: true/allowUnsupported: false/' "$examples/cluster-test.yaml"
           scripts/deploy-helper.sh deploy_operator_with_custom_image "$examples/operator.yaml" "docker.io/rook/ceph:$ROOK_VERSION"
           scripts/deploy-helper.sh deploy_cluster_with_custom_image "$examples/cluster-test.yaml" "$CEPH_IMAGE"

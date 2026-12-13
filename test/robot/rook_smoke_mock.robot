@@ -14,6 +14,7 @@ Each Approved Release Passes Both Phases And Produces Evidence
         And preflight records the selected release and deployment versions
         And the evidence records both Kubernetes versions
         And the evidence identifies the available operator and its running version
+        And the pinned collector found no local crash files
         And the evidence identifies the requested image in all five workloads
     END
 
@@ -60,6 +61,8 @@ Deployment And Cluster Mismatches Prevent RADOS Writes
     ...    operator     Unexpected Rook operator image
     ...    operator-rollout          Rook operator rollout timed out
     ...    operator-unavailable      Rook operator has no available replica
+        ...    no-collector              expected one Rook crash collector
+        ...    wrong-collector           crash collector image mismatch
     ...    operator-running-image    rook-ceph-operator-fixture/rook-ceph-operator: expected
     ...    operator-version           Wrong running Rook operator version
     ...    operator-unready-pod        rook-ceph-operator-fixture/rook-ceph-operator is not running and ready
@@ -135,6 +138,14 @@ Daemon And Module Crashes Fail Despite A Healthy Overall Status
         And the crash evidence contains the daemon crash summary    ${phase}
     END
 
+Local Crash Files Fail Qualification Even When The Cluster List Is Empty
+    FOR    ${phase}    IN    before-io    after-io
+        Given a disposable command fixture for tentacle
+        When the two Rook smoke phases run    local-crash-${phase}
+        Then qualification fails with    Found 1 local Ceph crash files
+        And File Should Exist    ${fixture}[root]/crash-collector-${phase}.json
+    END
+
 An Operator That Becomes Unavailable During I/O Fails Qualification
     Given a disposable command fixture for tentacle
     When the two Rook smoke phases run    operator-unavailable-after-io
@@ -178,6 +189,14 @@ The evidence identifies the requested image in all five workloads
             Should Be Equal    ${container}[image]    ${fixture}[image]
             Should Be Equal    ${container}[imageID]    docker-pullable://${fixture}[image]
         END
+    END
+
+The pinned collector found no local crash files
+    FOR    ${phase}    IN    before-io    after-io
+        ${raw}=    Get File    ${fixture}[root]/crash-collector-${phase}.json
+        ${collector}=    Evaluate    json.loads($raw)    json
+        Should Be Equal    ${collector}[image]    ${fixture}[image]
+        Should Be Equal As Integers    ${collector}[crash_files]    0
     END
 
 The evidence records both Kubernetes versions

@@ -28,6 +28,7 @@ An Available Rook Operator Runs The Approved Version And Deploys The Pinned Ceph
     When Rook brings the operator, cluster, pool and five workloads online
     Then the cluster requests the pinned Ceph image
     And the available operator runs the approved image and version    before-io
+    And the node has an active crash collector
     And the ready monitor, manager, two OSDs and toolbox run the pinned manifest
 
 The Qualified Ceph Daemons Form A Healthy Two OSD Cluster
@@ -110,6 +111,25 @@ The available operator runs the approved image and version
     Rook.Write Json    ${EVIDENCE}/rook-operator-${phase}.json    ${operator}
     Should Contain    ${version.splitlines()}    rook: ${SUBJECT}[rook]    Wrong running Rook operator version.
 
+The node has an active crash collector
+    Wait Until Keyword Succeeds    ${DEPLOYMENT_WAIT}    ${POLL_INTERVAL}    Get Verified Crash Collector
+
+Get Verified Crash Collector
+    ${pods}=    Rook.Kubectl Json    get    pods    -l    app=rook-ceph-crashcollector    -o    json    timeout=10
+    ${collector}=    Rook.Check Collector    ${IMAGE}    ${pods}
+    RETURN    ${collector}
+
+The local crash directory is empty
+    [Arguments]    ${phase}
+    ${collector}=    Get Verified Crash Collector
+    # A new crash can be present on disk before ceph-crash posts the report.
+    ${files}=    Rook.Kubectl    exec    pod/${collector}[pod]    -c    ceph-crash    --
+    ...    find    /var/lib/ceph/crash    -type    f    -name    meta    -printf    .    timeout=10
+    ${count}=    Get Length    ${files}
+    Set To Dictionary    ${collector}    crash_files=${count}
+    Rook.Write Json    ${EVIDENCE}/crash-collector-${phase}.json    ${collector}
+    Should Be Empty    ${files}    Found ${count} local Ceph crash files on the Rook node.
+
 The ready monitor, manager, two OSDs and toolbox run the pinned manifest
     Verify Running Ceph Workloads    running-images
     VAR    ${DEPLOYMENT_VERIFIED}    ${True}    scope=SUITE
@@ -137,18 +157,22 @@ The cluster has healthy membership and the expected daemon versions
 
 Membership, health and daemon versions converge
     [Arguments]    ${phase}
-    Wait Until Keyword Succeeds    ${CONVERGENCE_WAIT}    ${POLL_INTERVAL}    Check Ceph Convergence    ${phase}
+    TRY
+        Wait Until Keyword Succeeds    ${CONVERGENCE_WAIT}    ${POLL_INTERVAL}    Check Ceph Convergence    ${phase}
+    FINALLY
+        The local crash directory is empty    ${phase}
+    END
 
 Check Ceph Convergence
     [Arguments]    ${phase}
     ${status}=    Rook.Kubectl Json    exec    deploy/rook-ceph-tools    --    ceph    status    -f    json    timeout=10
     Rook.Write Json    ${EVIDENCE}/ceph-status-${phase}.json    ${status}
+    ${crashes}=    Rook.Ceph Crashes
+    Rook.Write Json    ${EVIDENCE}/ceph-crashes-${phase}.json    ${crashes}
     ${result}    ${pending}=    Run Keyword And Ignore Error    Rook.Pending Health Checks    ${status}[health]
     IF    $result == "FAIL"
         Fatal Error    ${pending}
     END
-    ${crashes}=    Rook.Ceph Crashes
-    Rook.Write Json    ${EVIDENCE}/ceph-crashes-${phase}.json    ${crashes}
     IF    $crashes
         Fatal Error    Ceph recorded daemon or module crashes: ${crashes}
     END

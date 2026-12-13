@@ -56,11 +56,14 @@ Use a disposable single-node cluster provisioned with the versions and image
 from the successful preflight above. CI uses the existing Minikube setup and
 two new loopback OSDs. The suite expects namespace `rook-ceph`, CephCluster
 `my-cluster`, CephBlockPool `replicapool` and the canary's monitor, manager,
-two OSD deployments and toolbox. Provisioning the CI fixture requires root on
+two OSD deployments, toolbox and one crash collector. Set
+`spec.crashCollector.disable` to `false` in the test manifest. The upstream
+test manifests disable the collector, which can leave the cluster crash
+list empty even when the node has crash files. Provisioning CI requires root on
 its disposable runner. Use the release-matched `kubectl` for provisioning and
 validation. The preflight record selects v1.28.15 for Quincy and v1.35.0 for
 Squid and Tentacle. The local context needs permission to read and watch
-resources and exec into the operator and toolbox. The toolbox needs read
+resources and exec into the operator, toolbox and crash collector. The toolbox needs read
 access to Ceph status and crash reports and read/write access to `replicapool`.
 [CI provisioning steps](../../.github/workflows/rook_image_smoke.yaml)
 
@@ -90,7 +93,10 @@ build. Only `PG_AVAILABILITY` and `PG_DEGRADED` warnings can clear during this
 window. The four CephX compatibility mutes configured by Rook are recognized
 by ID and retained in the evidence. An active CephX warning, an unexpected
 mute or warning, a crash report or a daemon container restart fails the
-suite. The RADOS case verifies every byte of a uniquely named
+suite. The collector must run the pinned image. Robot checks both
+`ceph crash ls` and the collector's local crash directory before and after
+I/O. The `crash-collector-*.json` records contain the pod identity, runtime
+image and count of local crash files. The RADOS case verifies every byte of a uniquely named
 `qualification-*` object, which stays in the disposable pool.
 
 ```sh

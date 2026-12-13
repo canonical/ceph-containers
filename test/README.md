@@ -62,7 +62,8 @@ forced termination can prevent cleanup.
 
 After the feature tests, Robot requires `HEALTH_OK`, no outstanding checks
 and no crashes. It allows up to three minutes for `MON_CLOCK_SKEW`,
-`PG_AVAILABILITY` and `PG_DEGRADED` warnings to clear after service cleanup.
+`PG_AVAILABILITY`, `PG_DEGRADED` and `CEPHADM_STRAY_DAEMON` warnings to clear.
+The manager can briefly report a removed service while its cache refreshes.
 Other warnings, health errors, a failed probe or any crash fail the check
 immediately. Each run starts with fresh VMs, so this includes archived
 reports and local crash files still waiting for upload.

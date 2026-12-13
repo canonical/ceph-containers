@@ -270,6 +270,24 @@ def _simulate(command, args, fixture, fault):
         _deployments(args, root, fault)
     elif args == ["get", "pods", "-l", f"app={OPERATOR}", "-o", "json"]:
         print(json.dumps(_operator_pods(rook, fault)))
+    elif args == ["get", "pods", "-l", "app=rook-ceph-crashcollector",
+                  "-o", "json"]:
+        collector = _pods(image, "")["items"][0]
+        collector["metadata"]["name"] = "collector"
+        collector["spec"]["containers"][0]["name"] = "ceph-crash"
+        status = collector["status"]["containerStatuses"][0]
+        status["name"] = "ceph-crash"
+        if fault == "wrong-collector":
+            status["imageID"] = "sha256:" + "0" * 64
+        items = [] if fault == "no-collector" else [collector]
+        print(json.dumps({"items": items}))
+    elif args == ["exec", "pod/collector", "-c", "ceph-crash", "--",
+                  "find", "/var/lib/ceph/crash", "-type", "f", "-name",
+                  "meta", "-printf", "."]:
+        readback = (root / "rados-readback").exists()
+        phase = "after-io" if readback else "before-io"
+        if fault == f"local-crash-{phase}":
+            print(".")
     elif args[:2] == ["get", "pods"]:
         print(json.dumps(_pods(image, fault)))
     elif args == ["exec", f"pod/{OPERATOR}-fixture", "-c", OPERATOR,
