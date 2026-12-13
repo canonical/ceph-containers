@@ -3,6 +3,9 @@ name: Rook pinned image smoke
 on:
   workflow_call:
     outputs:
+      digest:
+        description: Manifest observed by the kubelet after RADOS I/O
+        value: ${{ jobs.smoke.outputs.digest }}
       artifact_id:
         description: Uploaded diagnostics for this smoke job
         value: ${{ jobs.smoke.outputs.artifact_id }}
@@ -29,6 +32,7 @@ defaults:
 jobs:
   smoke:
     outputs:
+      digest: ${{ steps.identity.outputs.digest }}
       artifact_id: ${{ steps.diagnostics.outputs.artifact-id }}
       attempt: ${{ github.run_attempt }}
     runs-on: ubuntu-22.04
@@ -132,6 +136,13 @@ jobs:
           uvx --from robotframework==7.5.1 robot --include live --exitonfailure \
             --variable "LINE:$LINE" --variable "IMAGE:$CEPH_IMAGE" --variable "EVIDENCE:$evidence" \
             --outputdir "$evidence/live" test/robot/rook_smoke.robot
+
+      - name: Return the running manifest from the Robot report
+        id: identity
+        run: |
+          jq -er 'select(length == 5) | map(.imageID | split("@") | last) | unique | select(length == 1) |
+            .[0] | select(test("^sha256:[0-9a-f]{64}\\z")) | "digest=\(.)"' \
+            "$RUNNER_TEMP/rook-smoke/running-images-after-io.json" >> "$GITHUB_OUTPUT"
 
       - name: Record Rook smoke outcome
         if: always()

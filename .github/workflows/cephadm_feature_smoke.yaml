@@ -10,6 +10,9 @@ on:
         type: string
   workflow_call:
     outputs:
+      digest:
+        description: Manifest verified in the Cephadm fixture registry
+        value: ${{ jobs.CephadmFeatureSmoke.outputs.digest }}
       artifact_id:
         description: Uploaded diagnostics for this smoke job
         value: ${{ jobs.CephadmFeatureSmoke.outputs.artifact_id }}
@@ -31,6 +34,7 @@ defaults:
 jobs:
   CephadmFeatureSmoke:
     outputs:
+      digest: ${{ steps.identity.outputs.digest }}
       artifact_id: ${{ steps.diagnostics.outputs.artifact-id }}
       attempt: ${{ github.run_attempt }}
     runs-on: self-hosted-linux-amd64-noble-large
@@ -62,6 +66,11 @@ jobs:
           cd "$RUNNER_TEMP/cephadm-feature-logs"
           test -s output.xml
           test -s ceph-health-samples.jsonl
+      - name: Return the mirrored manifest from the Robot report
+        id: identity
+        run: |
+          jq -er '.manifest_digest | select(test("^sha256:[0-9a-f]{64}\\z")) | "digest=\(.)"' \
+            "$RUNNER_TEMP/cephadm-feature-logs/candidate.json" >> "$GITHUB_OUTPUT"
       - name: Upload feature diagnostics
         id: diagnostics
         if: always()
