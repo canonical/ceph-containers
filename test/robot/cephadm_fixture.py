@@ -123,7 +123,7 @@ def crash_summary(report):
             "mgr_module", "mgr_module_caller", "mgr_python_exception",
             "stack_sig")
         if isinstance(report.get(key), str)
-        and re.fullmatch(r"[\w.:+-]{1,160}", report[key])
+        and re.fullmatch(r"[\w.:+-]{1,160}(?: \w+)?", report[key])
     }
     summary["frames"] = python_frames("\n".join(report.get("backtrace", [])))
     return summary
@@ -529,6 +529,29 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
         if not isinstance(reports, list):
             raise ValueError("Expected a list of Ceph crash reports")
         return [crash_summary(report) for report in reports]
+
+    def health_sample(self):
+        health = json.loads(self.ceph("health", "detail", "--format=json",
+                                      timeout=30))
+        if not isinstance(health["checks"], dict):
+            raise ValueError("Expected Ceph health checks keyed by ID")
+        # A crash can reach a VM's spool before ceph-crash uploads it. These
+        # guests are fresh, so every crash file belongs to this test.
+        spools = []
+        for name in self.nodes:
+            if self.node(name, "find", "/var/lib/ceph", "-path",
+                         "*/crash/*/meta", "-print", "-quit", timeout=15):
+                spools.append(name)
+        sample = {
+            "timestamp": time.time(),
+            "status": health["status"],
+            "checks": sorted(health["checks"]),
+            "crashes": len(self.crash_reports()),
+            "crash_hosts": spools,
+        }
+        with (self.output / "ceph-health-samples.jsonl").open("a") as log:
+            log.write(json.dumps(sample) + "\n")
+        return sample
 
     def manager_diagnostics(self):
         # The standard journal tail usually misses startup. Extract only

@@ -4,7 +4,9 @@
   Quincy Beta with Edge, including an expired historical inventory.
 - `cephadm_image.robot` runs the live suite's source and mirror checks on
   synthetic records, including a changed digest and an incorrect platform.
-
+- `cephadm_health.robot` runs the same final health check as the LXD suite.
+  It covers clock convergence, persistent warnings, unexpected errors,
+  archived reports, unuploaded crash files and missing evidence.
 - `edge.robot` exercises the edge smoke and admission scripts against a real
   loopback registry. It verifies that Docker receives the staged digest and
   failed smoke emits no admission outputs. It also checks the exact aliases

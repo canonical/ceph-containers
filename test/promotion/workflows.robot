@@ -93,9 +93,14 @@ The LXD Job Tests The Supplied Image And Retains Diagnostics
     ${smoke}=    Evaluate    next(s for s in $job["steps"] if s.get("name") == "Run multi-node feature smoke tests")
     Should Be Equal    ${smoke}[env][CEPH_IMAGE]    \${{ inputs.image }}
     Should Be Equal    ${smoke}[run]    uvx --with tox-uv tox -e cephadm-smoke
+    Dictionary Should Not Contain Key    ${smoke}    continue-on-error
+    ${evidence}=    Evaluate    next(s for s in $job["steps"] if "ceph-health-samples.jsonl" in s.get("run", ""))
+    Should Contain    ${evidence}[run]    test -s output.xml
+    Should Contain    ${evidence}[run]    test -s ceph-health-samples.jsonl
     ${upload}=    Evaluate    next(s for s in $job["steps"] if s.get("uses", "").startswith("actions/upload-artifact@"))
     Should Be Equal    ${upload}[if]    always()
     Should Be Equal    ${upload}[with][path]    ${smoke}[env][CEPH_LOG_DIR]
+    Should Be Equal    ${upload}[with][if-no-files-found]    error
 
 The Workflow Files Are Listed
     ${files}=    List Files In Directory    ${CURDIR}/../../.github/workflows

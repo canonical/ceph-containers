@@ -138,6 +138,13 @@ edge run and rehearsal attempt. All three results (`resolve`, `cephadm` and
 versions. Artifacts follow the repository's Actions retention settings. A new
 dispatch samples edge again.
 
+Inspect `ceph-health-samples.jsonl` in the Cephadm archive. The final
+sample must show `HEALTH_OK`, no checks, zero crashes and no hosts with
+local crash dumps. For a failure, match the check IDs to
+`ceph-health.json` and inspect the sanitized `ceph-crashes.json` and
+`ceph-manager-startup.json`. The [Cephadm guide](../test/README.md#final-health-check)
+lists the warnings that can clear during convergence.
+
 The Tentacle Rook smoke uses v1.20.11 with the canary's Kubernetes v1.35.0 on an amd64
 Jammy runner. The Rook 1.20 series supports Kubernetes v1.31–v1.37 and Tentacle
 v20.2.1 or newer. Canonical qualifies its own rock with this version pairing.

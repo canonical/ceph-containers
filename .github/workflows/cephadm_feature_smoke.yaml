@@ -47,12 +47,15 @@ jobs:
           CEPH_IMAGE: ${{ inputs.image }}
           CEPH_LOG_DIR: ${{ runner.temp }}/cephadm-feature-logs
         run: uvx --with tox-uv tox -e cephadm-smoke
-      - name: Require the completed Robot report
-        run: test -s "$RUNNER_TEMP/cephadm-feature-logs/output.xml"
+      - name: Require the Robot report and final health evidence
+        run: |
+          cd "$RUNNER_TEMP/cephadm-feature-logs"
+          test -s output.xml
+          test -s ceph-health-samples.jsonl
       - name: Upload feature diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: cephadm-feature-smoke-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/cephadm-feature-logs
-          if-no-files-found: warn
+          if-no-files-found: error

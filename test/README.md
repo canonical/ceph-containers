@@ -1,6 +1,6 @@
 # Cephadm multi-node image qualification
 
-[`robot/cephadm_smoke.robot`](robot/cephadm_smoke.robot) defines all ten
+[`robot/cephadm_smoke.robot`](robot/cephadm_smoke.robot) defines all eleven
 scenarios using Robot Framework's native `Given` / `When` / `Then` syntax.
 Robot runs the suite directly; there is no Cucumber dependency or parser.
 [`CephadmSteps.py`](robot/CephadmSteps.py) implements the steps and
@@ -20,6 +20,9 @@ Squid 24.04 and Tentacle 26.04. Each guest has 2 vCPUs, 6 GiB RAM,
 a 15 GiB root disk and one 8 GiB data disk.
 The disposable cluster uses an eight-PG default and disables PG autoscaling to
 keep pools small between scenarios. The monitor's PG safety limit is unchanged.
+Before bootstrap, the first guest serves time over the private LXD bridge to
+the other two guests. Both must synchronize with chrony. The fixture leaves
+Ceph's monitor clock-skew threshold unchanged.
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/) if it is
 not already available. From the repository root, use its `uvx` command to run
@@ -47,13 +50,37 @@ CEPH_IMAGE=ghcr.io/canonical/ceph:tentacle-edge uvx --with tox-uv tox -e cephadm
 Tox runs without sudo; its live command uses sudo for the fixture. It prints a
 fresh `/tmp/cephadm-smoke.*` report directory unless you set `CEPH_LOG_DIR` to
 a fresh absolute path. The console shows each long provisioning stage with an
-elapsed-time update every 30 seconds. Check `report.html`: all ten scenarios
+elapsed-time update every 30 seconds. Check `report.html`. All eleven scenarios
 and fixture teardown must pass. Check `candidate.json` for the tested image and
 `log.html` or `commands.log` for failures. A nonzero exit means the gate did not
 pass. The runner collects scoped diagnostics before
 cleaning up its uniquely named VMs, volumes and bridge. Private keyrings and
 credential-bearing command output are not collected. Use a disposable host:
 forced termination can prevent cleanup.
+
+## Final health check
+
+After the feature tests, Robot requires `HEALTH_OK`, no outstanding checks
+and no crashes. It allows up to three minutes for `MON_CLOCK_SKEW`,
+`PG_AVAILABILITY` and `PG_DEGRADED` warnings to clear after service cleanup.
+Other warnings, health errors, a failed probe or any crash fail the check
+immediately. Each run starts with fresh VMs, so this includes archived
+reports and local crash files still waiting for upload.
+
+Inspect `ceph-health-samples.jsonl` for each decision, including the check
+IDs, crash count and hosts with local crash files. Teardown also saves
+`ceph-health.json`, `ceph-crashes.json`, `ceph-manager-startup.json` and
+each VM's clock tracking data. The crash summaries and manager diagnostics
+omit raw exception messages, source lines and local variables.
+
+To exercise the health decision locally without LXD, use the
+[release suite prerequisites](promotion/README.md) and run
+
+```sh
+test/promotion/run.sh --suite 'Cephadm Health' --outputdir "$(mktemp -d)"
+```
+
+## Debugging a failed run
 
 For local debugging only, set `CEPH_SMOKE_RETAIN=1` alongside `CEPH_IMAGE` or
 `CEPH_ROCK`. A failed scenario or incomplete setup retains any resources

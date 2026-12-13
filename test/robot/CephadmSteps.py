@@ -84,6 +84,10 @@ class CephadmSteps:
         if {host["hostname"] for host in hosts} != set(c.nodes):
             raise RuntimeError("Not all three hosts are enrolled")
 
+    @keyword("Read Cephadm Health Sample")
+    def read_health_sample(self):
+        return self.cluster.health_sample()
+
     @keyword("all core daemons have started on the candidate image")
     def core_daemons(self):
         c = self.cluster

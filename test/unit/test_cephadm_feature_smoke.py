@@ -402,6 +402,69 @@ class SmokeTests(unittest.TestCase):
             self.assertFalse(should_retain("FAIL", retain_on_failure=False))
             self.assertFalse(should_retain("PASS", retain_on_failure=True))
 
+    def test_crash_summary_excludes_raw_trace_and_secrets(self):
+        report = {
+            "mgr_module": "nfs",
+            "mgr_module_caller": "ActivePyModule::dispatch_remote probe",
+            "mgr_python_exception": "ValueError",
+            "process_name": "value=secret",
+            "backtrace": [
+                '  File "/root/secret/module.py", line 12, in probe\n'
+                '    send("secret")',
+                "ValueError: secret",
+            ],
+            "log": "secret",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            cluster = smoke.Cluster(None, Path(tmp))
+            with mock.patch.object(cluster, "ceph",
+                                   return_value=json.dumps([report])) as ceph:
+                summary, = cluster.crash_reports()
+            ceph.assert_called_once_with("crash", "ls", "--format=json",
+                                         timeout=30, sensitive=True)
+            self.assertEqual(summary["frames"], [("module.py", "12", "probe")])
+            for key in ("mgr_module", "mgr_module_caller",
+                        "mgr_python_exception"):
+                self.assertEqual(summary[key], report[key])
+            self.assertNotIn("secret", json.dumps(summary))
+            with mock.patch.object(cluster, "ceph", return_value="{}"):
+                with self.assertRaises(ValueError):
+                    cluster.crash_reports()
+
+    def test_health_sample_combines_cluster_and_each_guest_spool(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cluster = smoke.Cluster(None, Path(tmp))
+            health = {"status": "HEALTH_WARN",
+                      "checks": {"RECENT_CRASH": {"detail": "private"}}}
+            cluster.ceph = mock.Mock(side_effect=[
+                json.dumps(health), '[{"crash_id": "abc", "archived": true}]'])
+            cluster.node = mock.Mock(side_effect=["", "path/to/meta", ""])
+            sample = cluster.health_sample()
+            self.assertEqual(sample["crash_hosts"], [cluster.nodes[1]])
+            self.assertEqual(sample["crashes"], 1)
+            self.assertEqual(sample["checks"], ["RECENT_CRASH"])
+            path = Path(tmp) / "ceph-health-samples.jsonl"
+            self.assertEqual(json.loads(path.read_text()), sample)
+            self.assertNotIn("private", path.read_text())
+
+    def test_fixture_time_source_only_serves_the_other_guests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cluster = smoke.Cluster(None, Path(tmp))
+            cluster.ips = dict(zip(cluster.nodes, ["10.0.0.1", "10.0.0.2",
+                                                   "10.0.0.3"]))
+            cluster.put = mock.Mock()
+            cluster.node = mock.Mock()
+            cluster.sync_clocks()
+            seed, *peers = cluster.put.call_args_list
+            self.assertEqual(seed.args[2].splitlines(), [
+                "local stratum 10", "bindaddress 10.0.0.1",
+                "allow 10.0.0.2", "allow 10.0.0.3"])
+            for peer in peers:
+                self.assertIn("server 10.0.0.1 iburst", peer.args[2])
+            self.assertEqual(
+                [c.args[0] for c in cluster.node.call_args_list
+                 if c.args[1] == "chronyc"], cluster.nodes[1:])
+
     def test_diagnostics_dont_export_service_specs_or_other_instances(self):
         with tempfile.TemporaryDirectory() as tmp:
             cluster = smoke.Cluster(Path("candidate.rock"), Path(tmp))
