@@ -20,6 +20,19 @@ runs:
       with:
         go-version: "1.24"
 
+    - name: Install the release-matched kubectl
+      shell: bash
+      env:
+        KUBERNETES_VERSION: ${{ inputs.kubernetes-version }}
+      run: |
+        bin_dir=$(mktemp -d "$RUNNER_TEMP/kubectl.XXXXXX")
+        url="https://dl.k8s.io/release/$KUBERNETES_VERSION/bin/linux/amd64/kubectl"
+        curl -fsSL --retry 3 --max-time 120 "$url" -o "$bin_dir/kubectl"
+        curl -fsSL --retry 3 --max-time 120 "$url.sha256" -o "$bin_dir/kubectl.sha256"
+        printf '%s  %s\n' "$(cat "$bin_dir/kubectl.sha256")" "$bin_dir/kubectl" | sha256sum --check
+        chmod +x "$bin_dir/kubectl"
+        printf '%s\n' "$bin_dir" >> "$GITHUB_PATH"
+
     - name: setup minikube
       uses: manusa/actions-setup-minikube@v2.16.1
       with:

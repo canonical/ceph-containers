@@ -43,6 +43,7 @@ Rook Verifies The Manifest Before Provisioning And Keeps Both Reports
     Given The Workflow File    rook_image_smoke.yaml
     When The Workflow Is Parsed
     Then The Rook Preflight Should Gate Cluster Setup
+    And Cluster Setup Uses The Selected Kubernetes Version For Both Client And Server
     And Both Rook Phases Should Check The Same Image And Retain Their Reports
 
 Beta Qualification Records Both Clients Against One Digest
@@ -101,6 +102,20 @@ The LXD Job Tests The Supplied Image And Retains Diagnostics
     Should Be Equal    ${upload}[if]    always()
     Should Be Equal    ${upload}[with][path]    ${smoke}[env][CEPH_LOG_DIR]
     Should Be Equal    ${upload}[with][if-no-files-found]    error
+
+Cluster Setup Uses The Selected Kubernetes Version For Both Client And Server
+    ${workflow}=    The Parsed Workflow
+    ${steps}=    Set Variable    ${workflow}[jobs][smoke][steps]
+    ${setup}=    Evaluate    next(s for s in $steps if s.get("uses") == "./.github/workflows/canary-test-config")
+    Should Be Equal    ${setup}[with][kubernetes-version]    \${{ env.KUBERNETES_VERSION }}
+    ${commands}=    The Canary Setup Steps
+    ${client}=    Evaluate    next(s for s in $commands if "kubectl.sha256" in s.get("run", ""))
+    ${server}=    Evaluate    next(s for s in $commands if "actions-setup-minikube@" in s.get("uses", ""))
+    Should Be True    $commands.index($client) < $commands.index($server)
+    Should Be Equal    ${client}[env][KUBERNETES_VERSION]    \${{ inputs.kubernetes-version }}
+    Should Be Equal    ${server}[with][kubernetes version]    \${{ inputs.kubernetes-version }}
+    Should Contain    ${client}[run]    sha256sum --check
+    Should Contain    ${client}[run]    GITHUB_PATH
 
 The Workflow Files Are Listed
     ${files}=    List Files In Directory    ${CURDIR}/../../.github/workflows

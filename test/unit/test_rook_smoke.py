@@ -113,3 +113,50 @@ class RookWorkloadTests(unittest.TestCase):
         self.pods["items"].pop()
         with self.assertRaises(ValueError):
             rook_smoke.check_pods(self.image, self.pods)
+
+
+class RookHealthTests(unittest.TestCase):
+    def test_classifies_recovery_warnings_as_pending(self):
+        health = {"status": "HEALTH_WARN", "mutes": [], "checks": {
+            "PG_AVAILABILITY": {"severity": "HEALTH_WARN", "muted": False},
+            "PG_DEGRADED": {"severity": "HEALTH_WARN", "muted": False},
+        }}
+        self.assertEqual(rook_smoke.pending_health_checks(health),
+                         ["PG_AVAILABILITY", "PG_DEGRADED"])
+
+    def test_allows_only_warning_severity_for_permitted_checks(self):
+        for code, muted in [("PG_AVAILABILITY", False),
+                            ("AUTH_INSECURE_KEYS_ALLOWED", True)]:
+            health = {
+                "status": "HEALTH_OK" if muted else "HEALTH_ERR",
+                "mutes": [{"code": code}] if muted else [],
+                "checks": {code: {"severity": "HEALTH_ERR", "muted": muted}},
+            }
+            with self.subTest(code=code), self.assertRaisesRegex(
+                    ValueError, code):
+                rook_smoke.pending_health_checks(health)
+
+    def test_refuses_unexplained_health_warning(self):
+        health = {"status": "HEALTH_WARN", "mutes": [], "checks": {}}
+        with self.assertRaisesRegex(ValueError, "Unexpected Ceph health"):
+            rook_smoke.pending_health_checks(health)
+
+    def test_crash_health_codes_fail_even_when_muted(self):
+        for code in ("RECENT_CRASH", "RECENT_MGR_MODULE_CRASH",
+                     "MGR_MODULE_ERROR"):
+            health = {
+                "status": "HEALTH_OK", "mutes": [{"code": code}],
+                "checks": {code: {"severity": "HEALTH_WARN", "muted": True}},
+            }
+            with self.subTest(code=code), self.assertRaisesRegex(
+                    ValueError, code):
+                rook_smoke.pending_health_checks(health)
+
+    def test_crash_evidence_omits_raw_crash_data(self):
+        reports = [{"crash_id": "report", "entity_name": "mgr.a",
+                    "mgr_module": "dashboard", "backtrace": ["raw"]}]
+        with patch.object(rook_smoke, "kubectl_json", return_value=reports):
+            self.assertEqual(rook_smoke.ceph_crashes(), [{
+                "crash_id": "report", "entity_name": "mgr.a",
+                "mgr_module": "dashboard",
+            }])

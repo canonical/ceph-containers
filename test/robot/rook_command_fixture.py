@@ -16,6 +16,15 @@ VERSIONS = {
     "squid": ("19.2.3", "v1.19.11", "v1.35.0"),
     "tentacle": ("20.2.4", "v1.20.11", "v1.35.0"),
 }
+OPERATOR = "rook-ceph-operator"
+DEPLOYMENTS = [
+    OPERATOR, "rook-ceph-mon-a", "rook-ceph-mgr-a",
+    "rook-ceph-osd-0", "rook-ceph-osd-1", "rook-ceph-tools",
+]
+AUTH_CHECKS = (
+    "AUTH_INSECURE_CLIENT_KEY_TYPE", "AUTH_INSECURE_KEYS_ALLOWED",
+    "AUTH_INSECURE_KEYS_CREATABLE", "AUTH_INSECURE_ROTATING_SERVICE_KEY_TYPE",
+)
 
 
 def create_fixture(directory, line):
@@ -58,7 +67,9 @@ def run_fixture(fixture, fault=""):
             "--variable", f"LINE:{fixture['line']}",
             "--variable", f"IMAGE:{fixture['image']}",
             "--variable", f"EVIDENCE:{root}",
-            "--variable", "MEMBERSHIP_WAIT:1x",
+            "--variable", "DEPLOYMENT_WAIT:2x",
+            "--variable", "CONVERGENCE_WAIT:2x",
+            "--variable", "POLL_INTERVAL:0.05 seconds",
             "--outputdir", str(root / phase),
             str(Path(__file__).with_name("rook_smoke.robot")),
         ], env=env, capture_output=True, text=True, timeout=45)
@@ -75,21 +86,75 @@ def _pods(image, fault):
         image_id = "docker-pullable://" + image
         if fault == "wrong-pod" and index == 3:
             image_id = "sha256:" + "0" * 64
+        restarted = fault == "daemon-restarted" and index == 2
         items.append({
             "metadata": {"name": f"{app}-{index}", "labels": {"app": app}},
             "spec": {"containers": [{"name": name, "image": image}]},
             "status": {"containerStatuses": [{"name": name, "ready": True,
-                       "state": {"running": {}}, "imageID": image_id}]},
+                       "state": {"running": {}}, "imageID": image_id,
+                       "restartCount": int(restarted)}]},
         })
     return {"items": items}
 
 
+def _operator_pods(rook, fault):
+    image = f"docker.io/rook/ceph:{rook}"
+    running_tag = "other" if fault == "operator-running-image" else rook
+    return {"items": [{
+        "metadata": {"name": f"{OPERATOR}-fixture"},
+        "spec": {"containers": [{"name": OPERATOR, "image": image}]},
+        "status": {"containerStatuses": [{
+            "name": OPERATOR, "ready": fault != "operator-unready-pod",
+            "state": {"running": {}}, "image": f"rook/ceph:{running_tag}",
+            "imageID": "docker-pullable://rook/ceph@sha256:" + "1" * 64,
+        }]},
+    }]}
+
+
+def _health(root, phase, fault):
+    checks = {}
+    mutes = []
+    if fault == "muted-auth":
+        mutes = [{"code": code, "sticky": True} for code in AUTH_CHECKS]
+        checks = {code: {"severity": "HEALTH_WARN", "muted": True}
+                  for code in AUTH_CHECKS[:3]}
+    if fault == "unexpected-mute":
+        mutes = [{"code": "OSD_NEARFULL", "sticky": True}]
+    if fault == "unmuted-auth":
+        checks["AUTH_INSECURE_KEYS_ALLOWED"] = {
+            "severity": "HEALTH_WARN", "muted": False,
+        }
+    if fault == f"nearfull-{phase}":
+        checks["OSD_NEARFULL"] = {"severity": "HEALTH_WARN", "muted": False}
+    if fault == f"module-crash-{phase}":
+        code = "RECENT_MGR_MODULE_CRASH"
+        mutes = [{"code": code, "sticky": True}]
+        checks[code] = {"severity": "HEALTH_WARN", "muted": True}
+    if fault in ("recovery", f"persistent-recovery-{phase}"):
+        attempts = root / f"health-{phase}-attempts"
+        attempt = int(attempts.read_text()) + 1 if attempts.exists() else 1
+        attempts.write_text(str(attempt))
+        if attempt == 1 or fault != "recovery":
+            checks["PG_DEGRADED"] = {"severity": "HEALTH_WARN", "muted": False}
+    active = any(not check["muted"] for check in checks.values())
+    status = "HEALTH_WARN" if active else "HEALTH_OK"
+    return {"status": status, "checks": checks, "mutes": mutes}
+
+
 def _toolbox(args, root, fault, version):
+    phase = "after-io" if any(root.glob("qualification-*")) else "before-io"
     if args == ["ceph", "status", "-f", "json"]:
         osds = {"num_osds": 2, "num_in_osds": 2,
                 "num_up_osds": 1 if fault == "osd" else 2}
-        print(json.dumps({"health": {"status": "HEALTH_WARN"}, "quorum": [0],
+        print(json.dumps({"health": _health(root, phase, fault), "quorum": [0],
                           "mgrmap": {"available": True}, "osdmap": osds}))
+    elif args == ["ceph", "crash", "ls", "-f", "json"]:
+        reports = []
+        if fault == f"crash-report-{phase}":
+            reports = [{"crash_id": "fixture-osd-crash",
+                        "entity_name": "osd.0",
+                        "backtrace": ["not included in evidence"]}]
+        print(json.dumps(reports))
     elif args == ["ceph", "versions", "-f", "json"]:
         version = "0.0.0" if fault == "version" else version
         build = f"ceph version {version} (fixture)"
@@ -105,9 +170,13 @@ def _toolbox(args, root, fault, version):
         operation, name = args[3:5]
         obj = root / name
         if operation == "put":
+            if not all((root / f"rolled-out-{name}").exists()
+                       for name in DEPLOYMENTS):
+                raise ValueError("RADOS write attempted before rollout")
             obj.write_bytes(sys.stdin.buffer.read())
         elif operation == "get":
             data = obj.read_bytes()
+            (root / "rados-readback").touch()
             if fault == "readback":
                 data = data.rstrip()
             sys.stdout.buffer.write(data)
@@ -115,6 +184,32 @@ def _toolbox(args, root, fault, version):
             raise ValueError(f"unexpected RADOS operation {args}")
     else:
         raise ValueError(f"unexpected toolbox command {args}")
+
+
+def _deployments(args, root, fault):
+    verb, resource = args[:2] if args[0] == "get" else (args[0], args[2])
+    name = resource.removeprefix("deployment/")
+    if name not in DEPLOYMENTS:
+        raise ValueError(f"unexpected deployment {resource}")
+    found = root / f"found-{name}"
+    if verb == "get":
+        if args[2:] != ["-o", "name"]:
+            raise ValueError(f"unexpected get arguments {args}")
+        if name == "rook-ceph-osd-0" and fault in (
+                "delayed-deployment", "missing-deployment"):
+            first_try = not (root / "osd0-not-found").exists()
+            (root / "osd0-not-found").touch()
+            if first_try or fault == "missing-deployment":
+                raise ValueError(f"{resource} not found")
+        found.touch()
+        print(f"deployment.apps/{name}")
+    else:
+        if (args != ["rollout", "status", resource, "--timeout=3m"]
+                or not found.exists()):
+            raise ValueError(f"unexpected rollout: {args}")
+        if fault == "operator-rollout" and name == OPERATOR:
+            raise ValueError("Rook operator rollout timed out")
+        (root / f"rolled-out-{name}").touch()
 
 
 def _simulate(command, args, fixture, fault):
@@ -140,15 +235,47 @@ def _simulate(command, args, fixture, fault):
     if command != "kubectl" or args[:2] != ["-n", "rook-ceph"]:
         raise ValueError(f"unexpected fixture command {command} {args}")
     args = args[2:]
-    if args[0] in ("wait", "rollout"):
+    if args == ["--request-timeout=10s", "version", "-o", "json"]:
+        version = fixture["kubernetes"]
+        client = "v1.37.3" if fault == "client" else version
+        server = "v1.35.0" if fault == "server" else version
+        print(json.dumps({
+            "clientVersion": {"gitVersion": client},
+            "serverVersion": {"gitVersion": server},
+        }))
+    elif args[0] == "wait":
+        if args not in (
+            ["wait", "--for=condition=Ready",
+             "cephcluster/my-cluster", "--timeout=10m"],
+            ["wait", "--for=jsonpath={.status.phase}=Ready",
+             "cephblockpool/replicapool", "--timeout=5m"],
+        ):
+            raise ValueError(f"unsupported wait arguments {args}")
         return
-    if args[:2] == ["get", "cephcluster/my-cluster"]:
+    elif args[:2] == ["get", "cephcluster/my-cluster"]:
         print(image if fault != "cluster" else "ghcr.io/canonical/ceph:latest")
-    elif args[:2] == ["get", "deploy/rook-ceph-operator"]:
+    elif args == ["get", f"deployment/{OPERATOR}", "-o", "json"]:
         rook = "other" if fault == "operator" else rook
-        print(f"docker.io/rook/ceph:{rook}")
+        failed_after_io = (fault == "operator-unavailable-after-io"
+                           and any(root.glob("qualification-*")))
+        available = fault != "operator-unavailable" and not failed_after_io
+        print(json.dumps({
+            "spec": {"template": {"spec": {"containers": [
+                {"name": OPERATOR, "image": f"docker.io/rook/ceph:{rook}"},
+            ]}}},
+            "status": {"availableReplicas": int(available)},
+        }))
+    elif (args[0] == "rollout"
+          or (args[0] == "get" and args[1].startswith("deployment/"))):
+        _deployments(args, root, fault)
+    elif args == ["get", "pods", "-l", f"app={OPERATOR}", "-o", "json"]:
+        print(json.dumps(_operator_pods(rook, fault)))
     elif args[:2] == ["get", "pods"]:
         print(json.dumps(_pods(image, fault)))
+    elif args == ["exec", f"pod/{OPERATOR}-fixture", "-c", OPERATOR,
+                  "--", "rook", "version"]:
+        running = "v0.0.0" if fault == "operator-version" else rook
+        print(f"rook: {running}\ngo: go1.24.0")
     elif args[:3] == ["exec", "deploy/rook-ceph-tools", "--"]:
         _toolbox(args[3:], root, fault, version)
     elif args[:4] == ["exec", "-i", "deploy/rook-ceph-tools", "--"]:

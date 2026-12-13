@@ -12,7 +12,35 @@ Each Approved Release Passes Both Phases And Produces Evidence
         When the two Rook smoke phases run
         Then qualification succeeds with both Robot reports
         And preflight records the selected release and deployment versions
+        And the evidence records both Kubernetes versions
+        And the evidence identifies the available operator and its running version
         And the evidence identifies the requested image in all five workloads
+    END
+
+Quincy Rolls Out A Workload That Appears After The First Lookup
+    Given a disposable command fixture for quincy
+    When the two Rook smoke phases run    delayed-deployment
+    Then qualification succeeds with both Robot reports
+    And File Should Exist    ${fixture}[root]/osd0-not-found
+    And File Should Exist    ${fixture}[root]/rolled-out-rook-ceph-osd-0
+
+An Absent Deployment Fails Qualification Before RADOS Writes
+    Given a disposable command fixture for quincy
+    When the two Rook smoke phases run    missing-deployment
+    Then qualification fails with    deployment/rook-ceph-osd-0 not found
+    And File Should Not Exist    ${fixture}[root]/rolled-out-rook-ceph-osd-0
+    And the fixture contains no RADOS object
+
+Client And Server Version Mismatches Fail Before Workload Rollouts
+    FOR    ${fault}    ${reason}    ${field}    ${actual}    IN
+    ...    client    Unexpected kubectl client version      clientVersion    v1.37.3
+    ...    server    Unexpected Kubernetes server version    serverVersion    v1.35.0
+        Given a disposable command fixture for quincy
+        When the two Rook smoke phases run    ${fault}
+        Then qualification fails with    ${reason}
+        And Kubernetes version evidence records    ${field}    ${actual}
+        And File Should Not Exist    ${fixture}[root]/rolled-out-rook-ceph-operator
+        And the fixture contains no RADOS object
     END
 
 An Ineligible Image Stops Qualification Before Cluster Setup
@@ -30,7 +58,13 @@ Deployment And Cluster Mismatches Prevent RADOS Writes
     FOR    ${fault}    ${reason}    IN
     ...    cluster      CephCluster does not request the pinned manifest
     ...    operator     Unexpected Rook operator image
+    ...    operator-rollout          Rook operator rollout timed out
+    ...    operator-unavailable      Rook operator has no available replica
+    ...    operator-running-image    rook-ceph-operator-fixture/rook-ceph-operator: expected
+    ...    operator-version           Wrong running Rook operator version
+    ...    operator-unready-pod        rook-ceph-operator-fixture/rook-ceph-operator is not running and ready
     ...    wrong-pod    rook-ceph-osd-3/osd: expected
+    ...    daemon-restarted    rook-ceph-osd-2/osd restarted
     ...    osd          Expected two OSDs for num_up_osds
     ...    version      Wrong running Ceph version
     ...    missing-osd-report    Incomplete or inconsistent osd version report
@@ -42,10 +76,76 @@ Deployment And Cluster Mismatches Prevent RADOS Writes
         And the fixture contains no RADOS object
     END
 
+Only The Fixture CephX Health Mutes Pass Qualification
+    Given a disposable command fixture for tentacle
+    When the two Rook smoke phases run    muted-auth
+    Then qualification succeeds with both Robot reports
+    And the Ceph health evidence contains    before-io    AUTH_INSECURE_KEYS_ALLOWED
+    And the Ceph health evidence contains    after-io    AUTH_INSECURE_KEYS_ALLOWED
+
+Unexpected Mutes And Active CephX Warnings Prevent RADOS Writes
+    FOR    ${fault}    ${reason}    IN
+    ...    unexpected-mute    Unexpected Ceph health mutes: OSD_NEARFULL
+    ...    unmuted-auth        Unexpected Ceph health HEALTH_WARN: AUTH_INSECURE_KEYS_ALLOWED
+        Given a disposable command fixture for tentacle
+        When the two Rook smoke phases run    ${fault}
+        Then qualification fails with    ${reason}
+        And the fixture contains no RADOS object
+    END
+
+Expected PG Recovery Clears Before And After RADOS I/O
+    Given a disposable command fixture for squid
+    When the two Rook smoke phases run    recovery
+    Then qualification succeeds with both Robot reports
+    And the health poll observed recovery clear    before-io
+    And the health poll observed recovery clear    after-io
+
+Persistent And Unexpected Health Warnings Prevent RADOS Writes
+    FOR    ${fault}    ${check}    ${reason}    IN
+    ...    persistent-recovery-before-io    PG_DEGRADED    Ceph health has not converged
+    ...    nearfull-before-io    OSD_NEARFULL    Unexpected Ceph health HEALTH_WARN
+        Given a disposable command fixture for squid
+        When the two Rook smoke phases run    ${fault}
+        Then qualification fails with    ${reason}
+        And the Ceph health evidence contains    before-io    ${check}
+        And the fixture contains no RADOS object
+    END
+
+Persistent And Unexpected Health Warnings Fail After Successful RADOS Readback
+    FOR    ${fault}    ${check}    ${reason}    IN
+    ...    persistent-recovery-after-io    PG_DEGRADED    Ceph health has not converged
+    ...    nearfull-after-io    OSD_NEARFULL    Unexpected Ceph health HEALTH_WARN
+        Given a disposable command fixture for squid
+        When the two Rook smoke phases run    ${fault}
+        Then qualification fails with    ${reason}
+        And the Ceph health evidence contains    after-io    ${check}
+        And the fixture contains one RADOS object
+        And File Should Exist    ${fixture}[root]/rados-readback
+    END
+
+Daemon And Module Crashes Fail Despite A Healthy Overall Status
+    FOR    ${phase}    IN    before-io    after-io
+        Given a disposable command fixture for tentacle
+        When the two Rook smoke phases run    module-crash-${phase}
+        Then qualification fails with    RECENT_MGR_MODULE_CRASH
+        And the Ceph health evidence contains    ${phase}    RECENT_MGR_MODULE_CRASH
+        Given a disposable command fixture for tentacle
+        When the two Rook smoke phases run    crash-report-${phase}
+        Then qualification fails with    Ceph recorded daemon or module crashes
+        And the crash evidence contains the daemon crash summary    ${phase}
+    END
+
+An Operator That Becomes Unavailable During I/O Fails Qualification
+    Given a disposable command fixture for tentacle
+    When the two Rook smoke phases run    operator-unavailable-after-io
+    Then qualification fails with    Rook operator has no available replica
+    And the fixture contains one RADOS object
+
 Readback With A Missing Byte Fails Qualification
     Given a disposable command fixture for quincy
     When the two Rook smoke phases run    readback
     Then qualification fails with    RADOS readback differs from the original payload
+    And File Should Exist    ${fixture}[root]/ceph-status-after-io.json
 
 *** Keywords ***
 Create fixture workspace
@@ -70,13 +170,57 @@ Qualification succeeds with both Robot reports
     END
 
 The evidence identifies the requested image in all five workloads
-    ${raw}=    Get File    ${fixture}[root]/running-images.json
-    ${observed}=    Evaluate    json.loads($raw)    json
-    Length Should Be    ${observed}    5
-    FOR    ${container}    IN    @{observed}
-        Should Be Equal    ${container}[image]    ${fixture}[image]
-        Should Be Equal    ${container}[imageID]    docker-pullable://${fixture}[image]
+    FOR    ${file}    IN    running-images.json    running-images-after-io.json
+        ${raw}=    Get File    ${fixture}[root]/${file}
+        ${observed}=    Evaluate    json.loads($raw)    json
+        Length Should Be    ${observed}    5
+        FOR    ${container}    IN    @{observed}
+            Should Be Equal    ${container}[image]    ${fixture}[image]
+            Should Be Equal    ${container}[imageID]    docker-pullable://${fixture}[image]
+        END
     END
+
+The evidence records both Kubernetes versions
+    Kubernetes version evidence records    clientVersion    ${fixture}[kubernetes]
+    Kubernetes version evidence records    serverVersion    ${fixture}[kubernetes]
+
+Kubernetes version evidence records
+    [Arguments]    ${field}    ${version}
+    ${raw}=    Get File    ${fixture}[root]/kubernetes-versions.json
+    ${versions}=    Evaluate    json.loads($raw)    json
+    Should Be Equal    ${versions}[${field}][gitVersion]    ${version}
+
+The evidence identifies the available operator and its running version
+    FOR    ${phase}    IN    before-io    after-io
+        ${raw}=    Get File    ${fixture}[root]/rook-operator-${phase}.json
+        ${operator}=    Evaluate    json.loads($raw)    json
+        Should Be Equal    ${operator}[pod]    rook-ceph-operator-fixture
+        Should Be Equal    ${operator}[image]    rook/ceph:${fixture}[rook]
+        Should Start With    ${operator}[imageID]    docker-pullable://rook/ceph@sha256:
+        Should Start With    ${operator}[version]    rook: ${fixture}[rook]\n
+    END
+
+The Ceph health evidence contains
+    [Arguments]    ${phase}    ${code}
+    ${raw}=    Get File    ${fixture}[root]/ceph-status-${phase}.json
+    Should Contain    ${raw}    ${code}
+
+The health poll observed recovery clear
+    [Arguments]    ${phase}
+    ${attempts}=    Get File    ${fixture}[root]/health-${phase}-attempts
+    Should Be Equal As Integers    ${attempts}    2
+    ${raw}=    Get File    ${fixture}[root]/ceph-status-${phase}.json
+    ${status}=    Evaluate    json.loads($raw)    json
+    Should Be Equal    ${status}[health][status]    HEALTH_OK
+
+The crash evidence contains the daemon crash summary
+    [Arguments]    ${phase}
+    ${raw}=    Get File    ${fixture}[root]/ceph-crashes-${phase}.json
+    ${crashes}=    Evaluate    json.loads($raw)    json
+    Length Should Be    ${crashes}    1
+    Should Be Equal    ${crashes}[0][crash_id]    fixture-osd-crash
+    Should Be Equal    ${crashes}[0][entity_name]    osd.0
+    Should Not Contain    ${raw}    backtrace
 
 Preflight records the selected release and deployment versions
     ${raw}=    Get File    ${fixture}[root]/preflight.json
@@ -96,3 +240,7 @@ The live phase never starts
 The fixture contains no RADOS object
     ${objects}=    List Files In Directory    ${fixture}[root]    qualification-*
     Should Be Empty    ${objects}
+
+The fixture contains one RADOS object
+    ${objects}=    List Files In Directory    ${fixture}[root]    qualification-*
+    Length Should Be    ${objects}    1

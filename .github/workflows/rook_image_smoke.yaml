@@ -48,6 +48,9 @@ jobs:
           github-token: ${{ github.token }}
           rook-version: ${{ env.ROOK_VERSION }}
           kubernetes-version: ${{ env.KUBERNETES_VERSION }}
+      - name: Record the Kubernetes client and server versions
+        run: |
+          kubectl --request-timeout=10s version -o json > "$RUNNER_TEMP/rook-smoke/kubernetes-versions.json"
       - name: Deploy a single-node cluster with two disposable OSDs
         run: |
           devices=()

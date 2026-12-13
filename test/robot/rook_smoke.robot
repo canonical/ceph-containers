@@ -10,7 +10,9 @@ ${IMAGE}                  ${EMPTY}
 ${EVIDENCE}               ${OUTPUT DIR}
 ${DEPLOYMENT_VERIFIED}    ${False}
 ${MEMBERSHIP_VERIFIED}    ${False}
-${MEMBERSHIP_WAIT}        4 minutes
+${DEPLOYMENT_WAIT}        2 minutes
+${CONVERGENCE_WAIT}       4 minutes
+${POLL_INTERVAL}          5 seconds
 
 *** Test Cases ***
 The Public Manifest Qualifies For The Selected Release
@@ -20,24 +22,28 @@ The Public Manifest Qualifies For The Selected Release
     Then the single-platform manifest matches the pinned digest
     And the linux amd64 Ceph build matches the release policy
 
-Rook Deploys The Selected Operator And Runs The Pinned Ceph Image
+An Available Rook Operator Runs The Approved Version And Deploys The Pinned Ceph Image
     [Tags]    live
     Given the candidate passed manifest preflight
-    When Rook brings the cluster, pool and five workloads online
-    Then the cluster requests the pinned Ceph image and the approved operator is deployed
+    When Rook brings the operator, cluster, pool and five workloads online
+    Then the cluster requests the pinned Ceph image
+    And the available operator runs the approved image and version    before-io
     And the ready monitor, manager, two OSDs and toolbox run the pinned manifest
 
-The Qualified Ceph Daemons Join The Two OSD Cluster
+The Qualified Ceph Daemons Form A Healthy Two OSD Cluster
     [Tags]    live
     Given the deployment passed image verification
-    When the toolbox observes Ceph membership converge
-    Then all daemons report the Ceph version verified at preflight
+    When the toolbox waits for Ceph membership, health and versions to converge
+    Then the cluster has healthy membership and the expected daemon versions
 
-The Toolbox Reads Back The Exact Payload From The Qualified Pool
+RADOS Returns The Exact Payload And The Qualified Cluster Remains Healthy
     [Tags]    live
     Given the cluster passed membership and version verification
-    When the toolbox writes a known payload to a new RADOS object
-    Then reading the object returns the exact bytes written
+    When the toolbox writes and reads a known payload in a new RADOS object
+    Then RADOS returns the exact bytes written
+    And membership, health and daemon versions converge    after-io
+    And the available operator runs the approved image and version    after-io
+    And the five verified Ceph workloads still run the pinned manifest
 
 *** Keywords ***
 The request names a release and a pinned canonical image
@@ -71,49 +77,93 @@ The candidate passed manifest preflight
     Should Be Equal    ${subject}[kubernetes]    ${policy.kubernetes}
     VAR    ${SUBJECT}    ${subject}    scope=SUITE
 
-Rook brings the cluster, pool and five workloads online
+Rook brings the operator, cluster, pool and five workloads online
+    ${versions}=    Rook.Kubectl Json    --request-timeout=10s    version    -o    json    timeout=15
+    Rook.Write Json    ${EVIDENCE}/kubernetes-versions.json    ${versions}
+    Should Be Equal    ${versions}[clientVersion][gitVersion]    ${SUBJECT}[kubernetes]    Unexpected kubectl client version.
+    Should Be Equal    ${versions}[serverVersion][gitVersion]    ${SUBJECT}[kubernetes]    Unexpected Kubernetes server version.
     Rook.Kubectl    wait    --for=condition=Ready    cephcluster/my-cluster    --timeout=10m    timeout=620
     Rook.Kubectl    wait    --for=jsonpath={.status.phase}=Ready    cephblockpool/replicapool    --timeout=5m    timeout=320
-    FOR    ${name}    IN    mon-a    mgr-a    osd-0    osd-1    tools
-        Rook.Kubectl    wait    --for=create    deployment/rook-ceph-${name}    --timeout=2m    timeout=140
-        Rook.Kubectl    rollout    status    deployment/rook-ceph-${name}    --timeout=3m    timeout=200
+    FOR    ${name}    IN    operator    mon-a    mgr-a    osd-0    osd-1    tools
+        ${deployment}=    Set Variable    deployment/rook-ceph-${name}
+        Wait Until Keyword Succeeds    ${DEPLOYMENT_WAIT}    ${POLL_INTERVAL}
+        ...    Rook.Kubectl    get    ${deployment}    -o    name    timeout=5
+        Rook.Kubectl    rollout    status    ${deployment}    --timeout=3m    timeout=200
     END
 
-The cluster requests the pinned Ceph image and the approved operator is deployed
+The cluster requests the pinned Ceph image
     ${cluster}=    Rook.Kubectl    get    cephcluster/my-cluster    -o    jsonpath={.spec.cephVersion.image}
-    ${operator}=    Rook.Kubectl    get    deploy/rook-ceph-operator    -o    jsonpath={.spec.template.spec.containers[0].image}
     Should Be Equal    ${cluster}    ${IMAGE}    CephCluster does not request the pinned manifest.
-    Should Be Equal    ${operator}    docker.io/rook/ceph:${SUBJECT}[rook]    Unexpected Rook operator image.
+
+The available operator runs the approved image and version
+    [Arguments]    ${phase}
+    ${deployment}=    Rook.Kubectl Json    get    deployment/rook-ceph-operator    -o    json
+    ${available}=    Evaluate    $deployment["status"].get("availableReplicas", 0)
+    Should Be Equal As Integers    ${available}    1    Rook operator has no available replica.
+    ${image}=    Set Variable    docker.io/rook/ceph:${SUBJECT}[rook]
+    ${requested}=    Evaluate    next(c["image"] for c in $deployment["spec"]["template"]["spec"]["containers"] if c["name"] == "rook-ceph-operator")
+    Should Be Equal    ${requested}    ${image}    Unexpected Rook operator image.
+    ${pods}=    Rook.Kubectl Json    get    pods    -l    app=rook-ceph-operator    -o    json
+    ${operator}=    Rook.Check Operator Pod    ${image}    ${pods}
+    ${version}=    Rook.Kubectl    exec    pod/${operator}[pod]    -c    rook-ceph-operator    --    rook    version
+    Set To Dictionary    ${operator}    version=${version}
+    Rook.Write Json    ${EVIDENCE}/rook-operator-${phase}.json    ${operator}
+    Should Contain    ${version.splitlines()}    rook: ${SUBJECT}[rook]    Wrong running Rook operator version.
 
 The ready monitor, manager, two OSDs and toolbox run the pinned manifest
+    Verify Running Ceph Workloads    running-images
+    VAR    ${DEPLOYMENT_VERIFIED}    ${True}    scope=SUITE
+
+The five verified Ceph workloads still run the pinned manifest
+    Verify Running Ceph Workloads    running-images-after-io
+
+Verify Running Ceph Workloads
+    [Arguments]    ${filename}
     ${pods}=    Rook.Kubectl Json    get    pods    -l    app in (rook-ceph-mon,rook-ceph-mgr,rook-ceph-osd,rook-ceph-tools)    -o    json
     ${images}=    Rook.Check Pods    ${IMAGE}    ${pods}
-    Rook.Write Json    ${EVIDENCE}/running-images.json    ${images}
-    VAR    ${DEPLOYMENT_VERIFIED}    ${True}    scope=SUITE
+    Rook.Write Json    ${EVIDENCE}/${filename}.json    ${images}
 
 The deployment passed image verification
     Should Be True    ${DEPLOYMENT_VERIFIED}    Verify deployed and running images before checking Ceph.
 
-The toolbox observes Ceph membership converge
-    Wait Until Keyword Succeeds    ${MEMBERSHIP_WAIT}    5 seconds    Check Ceph Membership
+The toolbox waits for Ceph membership, health and versions to converge
+    ${result}    ${message}=    Run Keyword And Ignore Error    Membership, health and daemon versions converge    before-io
+    VAR    ${convergence_result}    ${result}    scope=TEST
+    VAR    ${convergence_message}    ${message}    scope=TEST
 
-Check Ceph Membership
-    ${status}=    Rook.Kubectl Json    exec    deploy/rook-ceph-tools    --    ceph    status    -f    json
-    Rook.Write Json    ${EVIDENCE}/ceph-status.json    ${status}
-    Should Be True    $status["health"]["status"] in ("HEALTH_OK", "HEALTH_WARN")
+The cluster has healthy membership and the expected daemon versions
+    Should Be Equal    ${convergence_result}    PASS    ${convergence_message}
+    VAR    ${MEMBERSHIP_VERIFIED}    ${True}    scope=SUITE
+
+Membership, health and daemon versions converge
+    [Arguments]    ${phase}
+    Wait Until Keyword Succeeds    ${CONVERGENCE_WAIT}    ${POLL_INTERVAL}    Check Ceph Convergence    ${phase}
+
+Check Ceph Convergence
+    [Arguments]    ${phase}
+    ${status}=    Rook.Kubectl Json    exec    deploy/rook-ceph-tools    --    ceph    status    -f    json    timeout=10
+    Rook.Write Json    ${EVIDENCE}/ceph-status-${phase}.json    ${status}
+    ${result}    ${pending}=    Run Keyword And Ignore Error    Rook.Pending Health Checks    ${status}[health]
+    IF    $result == "FAIL"
+        Fatal Error    ${pending}
+    END
+    ${crashes}=    Rook.Ceph Crashes
+    Rook.Write Json    ${EVIDENCE}/ceph-crashes-${phase}.json    ${crashes}
+    IF    $crashes
+        Fatal Error    Ceph recorded daemon or module crashes: ${crashes}
+    END
+    Should Be Empty    ${pending}    Ceph health has not converged: ${pending}
     Length Should Be    ${status}[quorum]    1
     Should Be Equal    ${status}[mgrmap][available]    ${True}
     FOR    ${count}    IN    num_osds    num_up_osds    num_in_osds
         Should Be Equal    ${status}[osdmap][${count}]    ${2}    Expected two OSDs for ${count}.
     END
-
-All daemons report the Ceph version verified at preflight
-    Wait Until Keyword Succeeds    ${MEMBERSHIP_WAIT}    5 seconds    Check Daemon Versions
-    VAR    ${MEMBERSHIP_VERIFIED}    ${True}    scope=SUITE
+    Check Daemon Versions    ${phase}
 
 Check Daemon Versions
-    ${versions}=    Rook.Kubectl Json    exec    deploy/rook-ceph-tools    --    ceph    versions    -f    json
-    Rook.Write Json    ${EVIDENCE}/ceph-versions.json    ${versions}
+    [Arguments]    ${phase}
+    ${versions}=    Rook.Kubectl Json    exec    deploy/rook-ceph-tools    --    ceph    versions    -f    json    timeout=10
+    Rook.Write Json    ${EVIDENCE}/ceph-versions-${phase}.json    ${versions}
     ${reported}=    Get Dictionary Keys    ${versions}[overall]
     Length Should Be    ${reported}    1    Expected exactly one reported Ceph version.
     Should Start With    ${reported}[0]    ceph version ${SUBJECT}[version]${SPACE}    Wrong running Ceph version.
@@ -125,13 +175,14 @@ Check Daemon Versions
 The cluster passed membership and version verification
     Should Be True    ${MEMBERSHIP_VERIFIED}    Verify Ceph membership and version before writing to the pool.
 
-The toolbox writes a known payload to a new RADOS object
+The toolbox writes and reads a known payload in a new RADOS object
     ${name}=    Evaluate    "qualification-" + uuid.uuid4().hex    uuid
     ${payload}=    Convert To Bytes    ${IMAGE}\n
     Rook.Write Rados Object    ${name}    ${payload}
-    VAR    ${object}    ${name}    scope=TEST
+    ${actual}=    Rook.Read Rados Object    ${name}
+    VAR    ${actual}    ${actual}    scope=TEST
     VAR    ${expected}    ${payload}    scope=TEST
 
-Reading the object returns the exact bytes written
-    ${actual}=    Rook.Read Rados Object    ${object}
-    Should Be Equal    ${actual}    ${expected}    RADOS readback differs from the original payload.
+RADOS returns the exact bytes written
+    Run Keyword And Continue On Failure    Should Be Equal
+    ...    ${actual}    ${expected}    RADOS readback differs from the original payload.

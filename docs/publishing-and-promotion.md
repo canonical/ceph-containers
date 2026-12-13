@@ -162,7 +162,11 @@ The smoke checks the single image manifest, OS, architecture and version label
 before setup. On a disposable single-node cluster it checks the monitor,
 manager, both OSDs and toolbox against the requested pull digest, checks the
 reported Ceph version and OSD membership, and writes and reads back a RADOS
-object through the toolbox.
+object through the toolbox. Check `kubernetes-versions.json` for the matched
+client and server. The [Rook suite](../test/robot/rook_smoke.md) records
+operator availability and version, Ceph health, crash reports, daemon
+versions and running images before and after I/O. It rejects unexpected
+warnings and mutes, recorded crashes and container restarts.
 
 ## Later expansion (not enabled here)
 

@@ -37,6 +37,10 @@ class WorkflowSteps:
         return self.workflow
 
     @keyword
+    def the_canary_setup_steps(self):
+        return load("canary-test-config/action.yaml")["runs"]["steps"]
+
+    @keyword
     def only_main_can_start_the_edge_writer(self):
         edge = self.workflow
         assert_equal(edge["on"]["push"], {"branches": ["main"]})

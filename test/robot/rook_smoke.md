@@ -19,9 +19,10 @@ uvx --from robotframework==7.5.1 robot --dryrun \
 
 Run the positive and negative cases using local `crane` and `kubectl`
 stand-ins. They exercise the same two Robot invocations as CI on all three
-release lines. They simulate manifest, deployment, membership, daemon-version
-and RADOS readback mismatches. The shared release CI preflight runs this suite
-through `test/promotion/run.sh`. To run just the Rook cases:
+release lines. They exercise delayed deployment creation, operator
+availability, version mismatches, health convergence, crash handling and RADOS
+readback. The shared release CI preflight runs this suite through
+`test/promotion/run.sh`. To run just the Rook cases:
 
 ```sh
 uvx --from robotframework==7.5.1 robot \
@@ -56,20 +57,45 @@ from the successful preflight above. CI uses the existing Minikube setup and
 two new loopback OSDs. The suite expects namespace `rook-ceph`, CephCluster
 `my-cluster`, CephBlockPool `replicapool` and the canary's monitor, manager,
 two OSD deployments and toolbox. Provisioning the CI fixture requires root on
-its disposable runner. The validation needs `kubectl` configured for this
-cluster with permission to read and watch resources and exec into the toolbox.
-The toolbox needs read/write access to `replicapool`.
+its disposable runner. Use the release-matched `kubectl` for provisioning and
+validation. The preflight record selects v1.28.15 for Quincy and v1.35.0 for
+Squid and Tentacle. The local context needs permission to read and watch
+resources and exec into the operator and toolbox. The toolbox needs read
+access to Ceph status and crash reports and read/write access to `replicapool`.
 [CI provisioning steps](../../.github/workflows/rook_image_smoke.yaml)
 
+On linux/amd64, use the Kubernetes version selected by preflight to download
+and verify the client before deploying the cluster.
+[Kubernetes installation instructions](https://kubernetes.io/docs/tasks/tools/install-kubectl-linux/)
+
+```sh
+kubernetes=$(jq -er '.kubernetes' "$evidence/preflight.json")
+kubectl_bin=$(mktemp -d)
+url="https://dl.k8s.io/release/$kubernetes/bin/linux/amd64/kubectl"
+curl -fsSL "$url" -o "$kubectl_bin/kubectl" &&
+    curl -fsSL "$url.sha256" -o "$kubectl_bin/kubectl.sha256" &&
+    printf '%s  %s\n' "$(cat "$kubectl_bin/kubectl.sha256")" "$kubectl_bin/kubectl" |
+    sha256sum --check &&
+    chmod +x "$kubectl_bin/kubectl" &&
+    export PATH="$kubectl_bin:$PATH"
+```
+
 Confirm the current Kubernetes context and reuse the exact preflight inputs
-and evidence directory. The live phase checks the requested and running
-images, health, quorum, available manager and both up/in OSDs. It waits for
-one monitor, one manager and both OSDs to report the same expected Ceph
-build before I/O. It then writes a uniquely named `qualification-*` object and checks
-every byte on readback. The object stays in the disposable pool.
+and evidence directory. The live phase records and verifies the actual client
+and server versions. It requires the operator rollout and one available
+operator running the expected image and `rook version`. Before and after I/O,
+it gives Ceph a four-minute convergence window to reach a healthy cluster
+with one monitor, one available manager, two up/in OSDs and the expected Ceph
+build. Only `PG_AVAILABILITY` and `PG_DEGRADED` warnings can clear during this
+window. The four CephX compatibility mutes configured by Rook are recognized
+by ID and retained in the evidence. An active CephX warning, an unexpected
+mute or warning, a crash report or a daemon container restart fails the
+suite. The RADOS case verifies every byte of a uniquely named
+`qualification-*` object, which stays in the disposable pool.
 
 ```sh
 kubectl config current-context
+kubectl version -o json
 uvx --from robotframework==7.5.1 robot --include live --exitonfailure \
     --variable "LINE:$line" --variable "IMAGE:$image" --variable "EVIDENCE:$evidence" \
     --outputdir "$evidence/live" test/robot/rook_smoke.robot
@@ -78,4 +104,5 @@ uvx --from robotframework==7.5.1 robot --include live --exitonfailure \
 Each invocation produces `output.xml`, `log.html` and `report.html` in its
 output directory. The CI artifact `rook-image-smoke-<run_id>-<attempt>`
 contains the reports for phases that ran, the verified version, preflight
-record, runtime image IDs, Ceph status, daemon versions and job outcome.
+record, actual Kubernetes versions, runtime image IDs, the running operator
+version, Ceph health and crash evidence, daemon versions and job outcome.
