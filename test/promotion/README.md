@@ -2,8 +2,9 @@
 
 - `admission.robot` checks that a later skipped rerun cannot hide the
   successful Tentacle or Squid publication. It rejects ambiguous job history.
-- `quincy.robot` checks partial retries, artifact identity, duplicate
-  receipts and ordering when historical inventory has expired.
+- `quincy.robot` checks partial retries, including jobs that GitHub copies
+  under new IDs. It also checks artifact identity, duplicate receipts
+  and ordering when historical inventory has expired.
 - `cephadm_image.robot` runs the live suite's source and mirror checks on
   synthetic records, including a changed digest and an incorrect platform.
 - `cephadm_health.robot` runs the same final health check as the LXD suite.

@@ -27,7 +27,7 @@ def publisher_jobs(api, run_id, source):
     pages = api(
         f"actions/runs/{run_id}/jobs?filter=all&per_page=100", paginate=True
     )
-    return [
+    jobs = [
         job
         for page in pages
         for job in page["jobs"]
@@ -37,6 +37,26 @@ def publisher_jobs(api, run_id, source):
         and job["run_attempt"] > 0
         and in_window(job, job.get("started_at"))
     ]
+    # A partial rerun can assign new job IDs to reused dependencies. Those
+    # records were created after the original execution had already finished.
+    # Match the execution and its steps before using the earlier attempt's
+    # logs. Two actual executions must remain distinct even on the same SHA.
+    originals = []
+    fields = ("name", "started_at", "completed_at", "runner_id", "status",
+              "conclusion", "steps")
+    for job in sorted(jobs, key=lambda j: j["run_attempt"]):
+        created = job.get("created_at")
+        if created is None or created <= job["completed_at"]:
+            originals.append(job)
+            continue
+        matches = [
+            other for other in originals
+            if other["run_attempt"] < job["run_attempt"]
+            and all(other.get(k) == job.get(k) for k in fields)
+        ]
+        if len(matches) != 1:
+            raise ValueError("unmatched copied publisher job")
+    return originals
 
 
 def succeeded(record):

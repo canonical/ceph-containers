@@ -44,6 +44,24 @@ An Admission Retry Can Reuse The Original Build
         And only the artifact from the original build was downloaded
     END
 
+Copied Job IDs On Partial Retries Use The Original Execution Logs
+    FOR    ${retry_admit}    IN    ${True}    ${False}
+        Given a previous Quincy Beta whose inventory has expired
+        And Retry Quincy    ${history.case}    retry_admit=${retry_admit}
+        And Copy Dependency Records    ${history.case}
+        When the Quincy resolver compares Edge with Beta
+        Then the newer Edge digest is eligible for qualification
+        And Should Be Equal    ${history.log_reads}    ${{[(100, 1), (100, 2)]}}
+        And only the artifact from the original build was downloaded
+    END
+
+An Inconsistent Copy Cannot Substitute For A Publisher Execution
+    Given a previous Quincy Beta whose inventory has expired
+    And Retry Quincy    ${history.case}    retry_admit=${True}
+    And Copy Dependency Records    ${history.case}    changed=${True}
+    When the Quincy resolver compares Edge with Beta
+    Then Quincy qualification is rejected    unmatched copied publisher job
+
 A Historically Retried Publisher Allows An Expired Beta Inventory
     Given a previous Quincy Beta whose inventory has expired
     And Retry Quincy    ${history.previous}    retry_admit=${True}

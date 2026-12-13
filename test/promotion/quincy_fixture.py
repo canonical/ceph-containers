@@ -175,7 +175,7 @@ def publisher_logs(case, attempt, *, artifact_id=None, admit_digest=None,
     return zip_files({
         f"{index}_{job['name']}.txt": files[job["name"]]
         for index, job in enumerate(case["jobs"])
-        if job["run_attempt"] == attempt
+        if job["run_attempt"] == attempt and not job.get("copied")
     })
 
 
@@ -201,6 +201,23 @@ def retry_quincy(case, *, retry_admit=False, original_draft=True):
             )
     case["release"]["published_at"] = timestamp(case["stamp"], 77)
     case["jobs"].append(publisher_job("publish_receipt", *args))
+
+
+def copy_dependency_records(case, *, changed=False):
+    # GitHub lists reused dependencies under new IDs in the retry. The
+    # original times and steps survive, but there are no new execution logs.
+    attempt = case["attempt"] + 1
+    rerun = {j["name"] for j in case["jobs"] if j["run_attempt"] == attempt}
+    for number, job in enumerate(list(case["jobs"])):
+        if job["name"] in rerun:
+            continue
+        job["id"] = 500 + number
+        job["created_at"] = job["started_at"]
+        copied = dict(job, id=600 + number, run_attempt=attempt, copied=True,
+                      created_at=timestamp(case["stamp"], 60))
+        if changed:
+            copied["steps"] = []
+        case["jobs"].append(copied)
 
 
 class ReceiptFixture:
