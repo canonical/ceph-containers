@@ -14,7 +14,11 @@ class EvidenceSteps:
 
     @keyword
     def the_resolver_reports(self, state):
-        self.subject = {"image": "image", "line": "squid", "state": state}
+        digest = "sha256:" + "a" * 64
+        self.subject = {
+            "image": f"ghcr.io/canonical/ceph@{digest}", "digest": digest,
+            "line": "squid", "state": state,
+        }
         self.reports = {}
 
     @keyword
@@ -24,6 +28,50 @@ class EvidenceSteps:
             if self.results[client] == "skipped":
                 artifact = ""
             self.the_client_upload(client, artifact, "1" if artifact else "")
+            if self.results[client] == "success":
+                self.the_client_tested_digest(client, self.subject["digest"])
+
+    @keyword
+    def the_client_tested_digest(self, client, digest):
+        self.reports[client.upper() + "_DIGEST"] = digest
+
+    @keyword
+    def the_client_report_contains(self, client, *digests):
+        self.client = client
+        if client == "cephadm":
+            self.report = {"manifest_digest": digests[0]}
+        else:
+            self.report = [
+                {"imageID": "docker-pullable://ghcr.io/canonical/ceph@" + d}
+                for d in digests
+            ]
+
+    @keyword
+    def the_client_returns_its_manifest(self):
+        workflow, job, path = {
+            "cephadm": ("cephadm_feature_smoke.yaml", "CephadmFeatureSmoke",
+                        "cephadm-feature-logs/candidate.json"),
+            "rook": ("rook_image_smoke.yaml", "smoke",
+                     "rook-smoke/running-images-after-io.json"),
+        }[self.client]
+        steps = load(workflow)["jobs"][job]["steps"]
+        action = next(s for s in steps if s.get("id") == "identity")
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp) / path
+            report.parent.mkdir()
+            report.write_text(json.dumps(self.report))
+            output = Path(tmp) / "outputs"
+            output.touch()
+            result = subprocess.run(
+                ["bash", "-eu", "-c", action["run"]], cwd=tmp, timeout=15,
+                env={"RUNNER_TEMP": tmp, "GITHUB_OUTPUT": str(output),
+                     "PATH": os.environ["PATH"]},
+                text=True, capture_output=True)
+            self.identity = result.returncode, output.read_text().splitlines()
+
+    @keyword
+    def the_manifest_output(self):
+        return self.identity
 
     @keyword
     def the_client_upload(self, client, artifact, attempt):

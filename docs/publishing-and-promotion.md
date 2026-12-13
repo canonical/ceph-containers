@@ -151,11 +151,13 @@ edge run and rehearsal attempt. All three results (`resolve`, `cephadm` and
 versions. Artifacts follow the repository's Actions retention settings. A new
 dispatch samples edge again.
 
-Read `reports.cephadm` and `reports.rook` for the immutable artifact ID
-and producing attempt of each client. On a partial rerun the attempts may
-differ. A missing upload is recorded as `null`. Successful qualification
-requires both reports with distinct IDs and valid attempts. Download a
-report by ID and open the archived Robot report locally.
+Each of `reports.cephadm` and `reports.rook` records the immutable
+artifact ID, producing attempt and observed digest. Cephadm returns the
+mirror digest from `candidate.json`. Rook returns the digest from the
+kubelet image IDs in `running-images-after-io.json`. Both digests must
+match `subject.digest` and the pinned image. The report IDs must be
+distinct. Attempts may differ on a partial rerun. A missing upload is
+recorded as `null`. Download a report by ID and open it locally.
 
 ```sh
 record="qualification-$run_id-$attempt/qualification.json"
