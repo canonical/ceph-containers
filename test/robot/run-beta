@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Run from the repository root. Each CI job selects one test from this suite.
+set -euo pipefail
+line=${1:?Specify the release}
+image=${2:?Specify the pinned image}
+out=${3:-$(mktemp -d)}
+case ${4:-both} in
+    both) clients=(cephadm rook) ;;
+    cephadm|rook) clients=("$4") ;;
+    *) echo 'Expected cephadm or rook' >&2; exit 2 ;;
+esac
+echo "Reports in $out"
+venv=$(mktemp -d)
+trap 'rm -rf "$venv"' EXIT
+uv venv "$venv"
+uv pip install --python "$venv/bin/python" -r test/robot/requirements-cephadm-smoke.txt
+result=0
+for client in "${clients[@]}"; do
+    prefix=()
+    if [[ $client == cephadm ]]; then
+        prefix=(sudo env PATH=/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin)
+    fi
+    mkdir -p "$out/$client"
+    "${prefix[@]}" "$venv/bin/python" -Bu -m robot --include "$client" --outputdir "$out/$client" \
+        -v "LINE:$line" -v "IMAGE:$image" test/robot/beta.robot || result=1
+done
+exit "$result"

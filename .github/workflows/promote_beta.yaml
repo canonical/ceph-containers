@@ -1,0 +1,41 @@
+name: Promote Ceph Edge to Beta
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      line:
+        description: Ceph release
+        type: choice
+        required: true
+        options: [tentacle, squid, quincy]
+      dry_run:
+        description: Test both clusters without publishing Beta
+        type: boolean
+        required: true
+        default: true
+
+permissions: {}
+
+jobs:
+  preflight:
+    if: github.repository == 'canonical/ceph-containers' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/tentacle_promotion_registry_tests.yaml
+
+  release:
+    needs: preflight
+    strategy:
+      fail-fast: false
+      matrix:
+        line: ${{ fromJSON(github.event_name == 'schedule' && '["tentacle","squid","quincy"]' || format('["{0}"]', inputs.line)) }}
+    # The called workflow grants package writes only to its publish job.
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    uses: ./.github/workflows/beta_line.yaml
+    with:
+      line: ${{ matrix.line }}
+      dry_run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}

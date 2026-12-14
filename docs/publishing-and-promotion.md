@@ -1,102 +1,96 @@
-# Tentacle publishing and promotion
+# Ceph publishing and promotion
 
-## Publishing on `main`
+## Edge admission
 
-Only the Tentacle edge publisher and beta promoter publish images from `main`.
-The legacy version-tag release and PR-labeled hotfix publishers are retired
-here. Existing stable refs still have their own workflows; backport or retire
-them on those refs separately. This change does not enable registry cleanup.
+Tentacle builds on `main`. Squid and Quincy build on their release branches.
+Each publisher tests a timestamped revision before moving Edge. It then
+publishes the inventory as a GitHub prerelease. If the Edge tags split,
+retry the original admission while its source is current. If only receipt
+publication failed, retry that job. Beta requires the public receipt.
 
-The edge publisher runs the release validation suite before building. It
-builds once, checks a timestamped revision by GHCR manifest digest, moves the
-edge aliases and publishes a GitHub inventory prerelease. A revision tag alone
-is not evidence of edge admission. If edge tags split during a write, rerun the
-failed admission job while the same commit is still the tip of `main`. If only
-receipt publication failed, rerun that job rather than rebuilding. Beta uses
-that publisher's public receipt; it never builds or changes edge.
+## Beta from main
 
-## Pilot: `linux/amd64` edge → beta
+[Promote Ceph Edge to Beta](../.github/workflows/promote_beta.yaml)
+checks all three releases at 00:17, 06:17, 12:17 and 18:17 UTC. One
+release can fail while another succeeds. Each uses a separate invocation
+of [the per-release jobs](../.github/workflows/beta_line.yaml).
 
-| Trigger | Qualification | Published aliases |
-| --- | --- | --- |
-| `17 */6 * * *` UTC; or **Promote Tentacle amd64 edge to beta** → **Run workflow** on `main`, no inputs | The [multi-node Cephadm feature smoke](../test/README.md) against `ghcr.io/canonical/ceph@sha256:…` | `tentacle-beta-amd64`, `tentacle-beta`, both pointing directly to that manifest |
+| Line | Publisher | Rook | Beta aliases in write order |
+|---|---|---|---|
+| tentacle | `main` | v1.20.11 | `tentacle-beta-amd64`, `tentacle-beta` |
+| squid | `stable/squid` | v1.19.11 | `squid-beta-amd64`, `squid-beta` |
+| quincy | `stable/quincy` | v1.12.8 | `quincy-beta` |
 
-Scheduled start times are approximate. Intermediate edge revisions may be
-skipped. Manual runs sample the current edge; they cannot nominate an old
-revision, alternate image, platform, or destination. There is no Rook,
-upgrade or soak gate and no manual approval at beta. No Squid, candidate,
-stable, bare release, `latest`, `dev-edge` or edge alias moves in this workflow.
+Run a read-only rehearsal with an Actions-enabled GitHub account.
+This runs both tests even if Beta already equals Edge.
 
-### What a run verifies and records
+```sh
+gh workflow run promote_beta.yaml -R canonical/ceph-containers --ref main \
+  -f line=tentacle -f dry_run=true
+```
 
-Every scheduled or manual promotion starts with the [local registry regression
-suite](../test/promotion/README.md) on a GitHub-hosted runner. A failed suite
-blocks edge resolution, smoke and publishing. This checks the promotion code
-without production credentials or a Ceph cluster; it does not replace the live
-Cephadm gate.
+For an authorized manual publication use `dry_run=false`. Live promotion
+skips unchanged digests. The resolver checks the publisher, receipt,
+revision, manifest and platform once per release. Quincy has a legacy
+receipt. Its verifier checks the original build and inventory across
+publisher attempts. Missing proof blocks that release.
 
-1. Read both beta aliases, then sample both Tentacle edge aliases. The edge
-   aliases must agree on a single manifest. Verify the public inventory
-   prerelease, Git tag and successful `publish_edge.yaml` run on this repo's
-   `main`. The timestamped revision must resolve to the same digest, and the
-   image config must identify Linux, amd64 and the expected Tentacle version
-   and Ceph label. A missing edge receipt (including a receipt still being
-   published), unexpected identity, or registry error fails closed. The
-   initial state with both beta aliases absent is allowed.
-2. If both beta aliases already match the digest, record `no-change` without
-   provisioning VMs or requesting write access. Otherwise call the reusable
-   smoke with that digest and no package credentials. The smoke fixture
-   verifies that its local mirror has the same digest before bootstrapping.
-   A failed or cancelled smoke never reaches the writer. A later tick can retry a failed digest;
-   there is no failed-attempt cache in this pilot.
-3. The serialized writer rechecks the pinned revision and receipt and compares
-   both beta aliases with the initial snapshot. A newer edge can coexist with
-   an in-flight run: it is not substituted. A different beta published in the
-   meantime makes the attempt stale. Resolution also refuses to move from a
-   different digest with an equal or later receipt publication time to an
-   older one. This time check is deliberately conservative; it is not a
-   general-purpose admission sequence.
-4. The writer logs the previous state and moves the platform alias first and
-   the compatibility alias second. Each successful write is read back, and
-   both digests are verified before reporting promotion. The Actions run
-   summary identifies the revision, digest, source commit and edge evidence;
-   the linked run has smoke job results and its `cephadm-feature-smoke-*`
-   diagnostics. These are subject to normal Actions retention; the beta
-   aliases, not a separate beta ledger, record the currently admitted digest.
+## Run the two tests locally
 
-### A failed publication or unexpected drift
+Use a disposable Ubuntu 24.04 amd64 host with at least 8 CPUs, 24 GiB
+of RAM, 50 GiB free, KVM access and sudo. Install Python 3, uv, jq, curl,
+crane v0.21.5 and GitHub CLI. Authenticate with read access to public
+Actions artifacts. Cephadm uses LXD 5.21 with an initialized default pool
+and Rockcraft. Rook uses Minikube v1.38.1, kubectl v1.35.0 and libvirt
+with a working default network. Check `virsh -c qemu:///system list`
+as your user. The disk check needs noninteractive `sudo -n stat` on
+libvirt files. CI installs the tools on separate disposable runners.
 
-GHCR cannot move two tags atomically. If the platform alias moved but the
-compatibility alias did not, new ticks fail closed on the split. Use **Re-run
-failed jobs** on the original promotion run to resume from its pinned digest
-and successful smoke. Do not re-run all jobs to repair a split. The writer
-only resumes when the pair is `(tested digest, expected previous digest)` in
-platform/compatibility order; if both already point to the tested digest it
-verifies and exits without writes. If another writer changed either tag
-unexpectedly, or the receipt/revision disappeared, investigate the run and
-registry state before any operator repair. Do not delete a manifest to remove
-an alias; other tags may refer to the same manifest.
+Run from the repository root. The first command checks keyword resolution
+without starting VMs. The second block resolves one Edge image and runs
+the same [Robot suite](../test/robot/beta.robot) that CI selects by tag.
 
-Only the writer job has package write permission, and the workflow runs only
-on `canonical/ceph-containers`'s `main`. Keep `main` protected and this workflow
-the sole owner of the beta aliases. GHCR permissions are package-wide, not
-per-tag; privileged humans and other package writers are outside the job lock.
-The registry provides no compare-and-swap against those external writers.
-Before enabling the pilot on `main`, confirm the expected existing tag state
-and the repository's GHCR Actions access. After the first authorized run,
-compare both public beta digests with the recorded smoke subject.
+```sh
+uvx --from robotframework==7.5.1 robot --dryrun --outputdir "$(mktemp -d)" test/robot/beta.robot
+```
 
-## Later expansion (not enabled here)
+```sh
+line=tentacle
+out=$(mktemp -d)
+python3 scripts/ceph_release.py "$line" > "$out/subject.json" &&
+  test/robot/run-beta "$line" "$(jq -er .image "$out/subject.json")" "$out"
+```
 
-Additional lines and architectures need their own admitted revisions and
-qualification policy. A multi-platform beta alias should point to an index
-only after all required platform manifests qualify. Candidate can add an
-upgrade with persisted I/O from a recorded supported stable baseline; stable
-can add soak, fault recovery and protected approval. None of these may infer
-qualification from a PR canary's separate build or change `latest` without a
-separate explicit release decision. Before expanding, add durable admission
-ordering, evidence and withdrawal records, coordinated writer ownership, and
-an audited rollback procedure.
+Open `report.html` under `$out/cephadm` and `$out/rook`. Each test
+checks three distinct storage hosts, the running manifest, replicated
+data readback, health and crash reports. Rook uses three KVM VMs on one
+physical host. Each VM needs its own blank data disk. The test namespace
+uses a scoped admission policy to run the crash collector as the ROCK's
+Ceph user. Squid lacks ceph-exporter. Quincy's Rook v1.12.8 and Kubernetes
+v1.35.0 pairing is experimental and outside upstream support.
 
-See the [local Robot registry suite](../test/promotion/README.md) to validate the
-pilot's tag semantics without writing to GHCR or running a cluster.
+The Rook test requires `HEALTH_OK` with no muted checks. The new Tentacle
+cluster requests only AES256K keys on supported versions (20.2.4 and later).
+It uses a userspace RADOS client. This test does not cover CSI kernel mounts.
+See [Rook's CephX guide](https://rook.io/docs/rook/v1.20/Storage-Configuration/Advanced/cephx-key-rotation/)
+before choosing a key policy for an existing cluster.
+
+## Verify and recover publication
+
+The read-only jobs upload each client report and `qualification.json`.
+Only the writer can update tags. Under the release lock it checks the
+retained artifacts, receipt, revision and current aliases. Before each
+write it checks that Edge still matches the tested digest. Verify that
+each Beta alias resolves to the digest in `publication.json` with
+`crane digest ghcr.io/canonical/ceph:tentacle-beta` or the relevant tag.
+
+GHCR updates one tag at a time. Keep a single writer for each release.
+If the platform alias moved first and the other alias still has its
+original value, retry failed jobs in the original run while Edge still
+matches. If Edge has advanced, stop and reconcile the split pair before
+another run. A concurrent update can still occur between a read and write.
+
+If only the publication upload failed, retry failed jobs of that run.
+When all aliases still match, the writer verifies them without a new
+write and records `verified-only`. Keep both records and the two test
+reports before Actions retention expires. Expired reports block retries.
