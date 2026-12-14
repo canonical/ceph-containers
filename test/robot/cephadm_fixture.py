@@ -72,6 +72,32 @@ def pinned_reference(value, digest):
     return f"{name}@{digest}"
 
 
+def beta_target_digest(reference):
+    repository, _, digest = image_reference(reference).partition("@")
+    if repository != "ghcr.io/canonical/ceph" or not digest:
+        raise ValueError("Use a pinned ghcr.io/canonical/ceph Beta manifest")
+    return digest
+
+
+def upgrade_in_progress(output, target):
+    # Tentacle returns text when idle even with --format=json.
+    if output.strip() == "There are no upgrades in progress currently.":
+        return False
+    status = json.loads(output)
+    if (not isinstance(status, dict)
+            or not isinstance(status.get("in_progress"), bool)
+            or not isinstance(status.get("is_paused"), bool)
+            or not isinstance(status.get("message"), str)):
+        raise ValueError(f"Invalid Cephadm upgrade status: {status!r}")
+    message = status["message"]
+    if status["is_paused"] or message.startswith("Error:"):
+        raise ValueError(f"Cephadm upgrade paused or failed: {message}")
+    if status["in_progress"] and status.get("target_image") != target:
+        raise ValueError("Cephadm upgrade reported an unexpected target: "
+                         f"{status.get('target_image')!r}")
+    return status["in_progress"]
+
+
 def daemons_ready(daemons, count, image):
     if len(daemons) != count:
         return False
@@ -475,9 +501,10 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
         return ({row.get("hostname") for row in rows} == set(self.nodes)
                 and daemons_ready(rows, len(self.nodes), self.image))
 
-    def beta_cluster_digest(self):
+    def beta_cluster_digest(self, image=None):
+        image = image or self.image
         rows = self.ceph_json("orch", "ps", "--refresh")
-        if not beta_core_ready(rows, self.nodes, self.image):
+        if not beta_core_ready(rows, self.nodes, image):
             return None
         monitors = {row["daemon_id"] for row in rows
                     if row["daemon_type"] == "mon"}
@@ -486,7 +513,7 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
             return None
         if not osds_ready(self.ceph_json("status"), len(self.nodes)):
             return None
-        return self.image.rpartition("@")[2]
+        return image.rpartition("@")[2]
 
     def health_sample(self):
         health = json.loads(self.ceph("health", "detail", "--format=json",

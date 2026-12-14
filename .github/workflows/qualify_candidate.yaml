@@ -1,0 +1,66 @@
+name: Qualify Ceph Beta for Candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      line:
+        description: Ceph release
+        type: choice
+        options: [tentacle, squid, quincy]
+        required: true
+      beta_run:
+        description: Run ID that published the current Beta
+        type: string
+        required: true
+      attempt:
+        description: Publication attempt
+        type: string
+        required: true
+        default: '1'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ceph-candidate
+  cancel-in-progress: false
+
+jobs:
+  qualify:
+    if: github.repository == 'canonical/ceph-containers' && github.ref == 'refs/heads/main'
+    runs-on: self-hosted-linux-amd64-noble-large
+    timeout-minutes: 420
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-crane
+      - name: Verify Beta publication and select the Stable baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LINE: ${{ inputs.line }}
+          RUN: ${{ inputs.beta_run }}
+          ATTEMPT: ${{ inputs.attempt }}
+        run: |
+          mkdir "$RUNNER_TEMP/candidate"
+          python3 -B scripts/candidate.py "$LINE" "$RUN" "$ATTEMPT" "$RUNNER_TEMP/candidate/inputs.json"
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          version: '0.13.10'
+      - name: Prepare the disposable host
+        run: |
+          test/robot/setup-beta-runner rook
+          test/robot/setup-beta-runner cephadm
+      - name: Run Rook, Cephadm and any same-series upgrade in order
+        run: |
+          # Refresh libvirt and KVM group membership for this process.
+          sudo -u "$USER" env "HOME=$HOME" "PATH=$PATH" \
+            uv run --no-project --with-requirements test/robot/requirements-cephadm-smoke.txt \
+            python -B test/robot/run_candidate.py "$RUNNER_TEMP/candidate"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ${{ inputs.line }}-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate
+          if-no-files-found: warn

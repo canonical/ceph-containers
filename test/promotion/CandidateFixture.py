@@ -1,0 +1,158 @@
+"""Exercise the Candidate reader against the real Beta writer's records."""
+from hashlib import sha256
+from io import BytesIO
+import json
+import sys
+from unittest.mock import Mock, patch
+from zipfile import ZipFile
+
+from robot.api.deco import keyword
+
+from BetaRun import BetaRun, NEXT, PIN, ROOT, beta_evidence
+
+sys.path.insert(0, str(ROOT / "test/robot"))
+import candidate  # noqa: E402
+import CandidateSoak as soak  # noqa: E402
+import run_candidate  # noqa: E402
+
+
+class CandidateFixture:
+    ROBOT_AUTO_KEYWORDS = False
+
+    @keyword
+    def a_published_beta(self, line):
+        self.beta = BetaRun()
+        self.beta.a_scheduled_beta_run(line)
+        self.pub = self.beta.run_the_beta_command()
+        self.version = self.beta.subject["revision"].split("-")[0]
+        self.beta.tags[PIN] = PIN
+        self.beta.tags[NEXT] = NEXT
+        self.sha = self.pub["workflow_sha"]
+        self.writer = dict(name=f"release ({line}) / publish",
+                           run_attempt=3, head_sha=self.sha,
+                           conclusion="success")
+        self.stable = self.version
+        self.error = False
+        self.status = "completed"
+
+    @keyword
+    def change_candidate_input(self, field, value):
+        if field == "stable":
+            self.beta.tags[f"{self.beta.line}-stable"] = NEXT
+            self.stable = value
+        elif field == "status":
+            self.status = value
+        elif field == "lookup":
+            self.error = True
+        elif field == "beta":
+            self.beta.tags[self.pub["aliases"][0]] = NEXT
+        elif field == "expired":
+            self.beta.expired = value
+        elif field == "writer":
+            self.writer["conclusion"] = value
+        elif field == "attempt":
+            self.pub["qualification"]["attempt"] = value
+        else:
+            self.pub[field] = value
+
+    def api(self, path):
+        if path.endswith("attempts/3"):
+            repo = dict(full_name=candidate.GITHUB_REPO)
+            return dict(id=123, run_attempt=3, head_sha=self.sha,
+                        repository=repo, head_repository=repo,
+                        path=".github/workflows/promote_beta.yaml",
+                        event="schedule", head_branch="main",
+                        status=self.status)
+        if "/jobs?" in path:
+            return dict(jobs=[self.writer])
+        if "/artifacts?" in path:
+            return dict(artifacts=[dict(id=44)])
+        if path == "actions/artifacts/44":
+            meta = self.beta.metadata("actions/artifacts/33")
+            digest = "sha256:" + sha256(self.raw).hexdigest()
+            return dict(meta, id=44, digest=digest,
+                        name=f"{self.beta.line}-beta-publication-123-3")
+        return self.beta.metadata(path)
+
+    def manifest(self, ref, optional=False):
+        if optional and self.error:
+            raise RuntimeError("Stable lookup failed")
+        return self.beta.manifest(ref, optional)
+
+    def config(self, ref):
+        version = self.version if ref == PIN else self.stable
+        return dict(os="linux", architecture="amd64", config={"Labels": {
+            "ceph": "True", "org.opencontainers.image.version": version}})
+
+    @keyword
+    def resolve_candidate(self):
+        data = BytesIO()
+        with ZipFile(data, "w") as archive:
+            archive.writestr("publication.json", json.dumps(self.pub))
+        self.raw = data.getvalue()
+        with (patch.object(candidate, "github", self.api),
+              patch.object(beta_evidence, "github", self.api),
+              patch.object(beta_evidence, "command",
+                           side_effect=[self.raw, self.beta.zip])):
+            return candidate.resolve(self, self.beta.line, "123", "3")
+
+    @keyword
+    def a_disposable_cluster(self, output, fault=""):
+        self.output = output
+        self.fault = fault
+        self.objects = {}
+        self.calls = []
+
+    @keyword
+    def simulate_soak(self):
+        probe = soak.CandidateSoak()
+        probe.io = Mock()
+        probe.io.inspect.return_value = ("fsid", PIN)
+        probe.io.write.side_effect = lambda name: self.objects.setdefault(
+            name, name)
+        probe.io.read.side_effect = self.objects.get
+        probe.fsid = "fsid"
+        probe.samples = self.output / "samples.jsonl"
+        probe.baseline = probe.previous = probe._write_and_read()
+        clock = Mock(now=0)
+        clock.monotonic.side_effect = lambda: clock.now
+
+        def advance(delay):
+            clock.now += delay
+            if not delay:
+                return
+            if self.fault == "corruption":
+                self.objects[probe.baseline[0]] = "changed"
+            if self.fault == "delay":
+                clock.now += delay
+            if self.fault == "drift":
+                probe.io.inspect.return_value = ("fsid", NEXT)
+
+        clock.sleep.side_effect = advance
+        with patch.object(soak, "time", clock):
+            clock.time.side_effect = clock.monotonic
+            return probe.observe_the_cluster("ceph@" + PIN, 7200, 300)
+
+    @keyword
+    def simulate_cluster_sequence(self, stable=""):
+        folder = self.output
+        inputs = dict(line="tentacle", image="ceph@" + PIN, stable=stable,
+                      skip_reason="" if stable else "no Stable")
+        (folder / "inputs.json").write_text(json.dumps(inputs))
+
+        def invoke(argv, check):
+            phase = argv[argv.index("--include") + 1]
+            self.calls.append(phase)
+            if self.fault == phase:
+                raise RuntimeError("fixture or teardown failed")
+            result = "SKIP" if phase == "upgrade" and not stable else "PASS"
+            (folder / phase / "output.xml").write_text(
+                f'<robot><suite><test><status status="{result}"/>'
+                '</test></suite></robot>')
+
+        with patch.object(run_candidate.subprocess, "run", invoke):
+            run_candidate.run(folder)
+
+    @keyword
+    def observed_phases(self):
+        return self.calls

@@ -333,15 +333,16 @@ class RookBeta:
         require(len(values) == 1 and float(values[0]) == 1,
                 f"Exporter missing live socket for osd.{osd}")
 
-    def write_test_object(self):
+    def write_test_object(self, name=None):
         payload = os.urandom(64)
         self._kubectl("exec", "-i", TOOLBOX, "--", "rados", "-p",
-                      "replicapool", "put", self.object, "-", data=payload)
+                      "replicapool", "put", name or self.object, "-",
+                      data=payload)
         return payload
 
-    def read_test_object(self):
+    def read_test_object(self, name=None):
         return self._kubectl("exec", TOOLBOX, "--", "rados", "-p",
-                             "replicapool", "get", self.object, "-")
+                             "replicapool", "get", name or self.object, "-")
 
     def verify_object_placement(self):
         pool = self._get("cephblockpool/replicapool")["spec"]

@@ -1,0 +1,107 @@
+*** Settings ***
+Documentation    Exercise Candidate admission, soak faults and sequential cleanup without VMs.
+Library          CandidateFixture.py
+Library          OperatingSystem
+
+*** Test Cases ***
+A Beta Writer Retry Can Reuse Earlier Client Reports
+    FOR    ${line}    IN    tentacle    squid    quincy
+        Given A Published Beta    ${line}
+        When Candidate Inputs Are Resolved
+        Then Should Be Equal    ${pin}[line]    ${line}
+        And Should Be Equal    ${pin}[publication][attempt]    3
+        And Should Be Equal    ${pin}[qualification][reports][cephadm][attempt]    1
+        And Should Be Equal    ${pin}[qualification][reports][rook][attempt]    2
+        And Should Be Empty    ${pin}[stable]
+        And Should Contain    ${pin}[skip_reason]    No same-series Stable
+    END
+
+A Supported Stable Image Enables An Upgrade To The Pinned Beta
+    Given A Published Beta    tentacle
+    And Change Candidate Input    stable    20.2.3
+    When Candidate Inputs Are Resolved
+    Then Should Not Be Empty    ${pin}[stable]
+    And Should Not Be Equal    ${pin}[stable]    ${pin}[image]
+    And Should Be Empty    ${pin}[skip_reason]
+
+Invalid Evidence Or A Failed Stable Lookup Cannot Qualify Candidate
+    FOR    ${field}    ${value}    ${reason}    IN
+    ...    status      in_progress    Beta run has not finished
+    ...    writer      skipped        missing successful Beta writer
+    ...    attempt     4              inconsistent Beta publication
+    ...    expired     11             inconsistent artifact
+    ...    expired     33             inconsistent artifact
+    ...    beta        moved          current Beta tags
+    ...    stable      19.2.3         same series
+    ...    stable      20.2.5         no newer
+    ...    lookup      unavailable    Stable lookup failed
+        Given A Published Beta    tentacle
+        And Change Candidate Input    ${field}    ${value}
+        When Rejection Is Tested    Resolve Candidate
+        Then Should Be Equal    ${status}    FAIL
+        And Should Contain    ${message}    ${reason}
+    END
+
+The Last Readback Covers Two Full Hours
+    Given A New Candidate Runner
+    When The Soak Is Simulated
+    Then Should Be Equal As Integers    ${elapsed}    7200
+    And Should Be Equal As Integers    ${samples}    25
+
+A Missed Sample Or Bad Readback Or Wrong Image Fails The Soak
+    FOR    ${fault}    ${reason}    IN
+    ...    corruption    Data changed
+    ...    delay         Missed a complete sample
+    ...    drift         Running digest changed
+        Given A New Candidate Runner    ${fault}
+        When Rejection Is Tested    Simulate Soak
+        Then Should Be Equal    ${status}    FAIL
+        And Should Contain    ${message}    ${reason}
+    END
+
+Rook Runs First And Only The Upgrade Can Be Skipped
+    Given A New Candidate Runner
+    When Simulate Cluster Sequence
+    Then The Outcomes Should Be    PASS    PASS    SKIP    ${True}
+
+A Failed Rook Teardown Prevents Cephadm From Starting
+    Given A New Candidate Runner    rook
+    When Run Keyword And Expect Error    *teardown failed*    Simulate Cluster Sequence
+    Then The Outcomes Should Be    FAIL    NOT RUN    NOT RUN    ${False}
+
+An Upgrade Failure Cannot Become A Skip
+    Given A New Candidate Runner    upgrade
+    When Run Keyword And Expect Error    *failed*    Simulate Cluster Sequence    stable
+    Then The Outcomes Should Be    PASS    PASS    FAIL    ${False}
+
+*** Keywords ***
+Candidate Inputs Are Resolved
+    ${pin}=    Resolve Candidate
+    VAR    ${pin}    ${pin}    scope=TEST
+
+Rejection Is Tested
+    [Arguments]    ${action}
+    ${rc}    ${error}=    Run Keyword And Ignore Error    ${action}
+    VAR    ${status}    ${rc}    scope=TEST
+    VAR    ${message}    ${error}    scope=TEST
+
+The Soak Is Simulated
+    ${elapsed}=    Simulate Soak
+    VAR    ${elapsed}    ${elapsed}    scope=TEST
+    ${samples}=    Get File    ${folder}/samples.jsonl
+    VAR    ${samples}    ${{len($samples.splitlines())}}    scope=TEST
+
+A New Candidate Runner
+    [Arguments]    ${fault}=${EMPTY}
+    ${dir}=    Evaluate    pathlib.Path(tempfile.mkdtemp(dir=$OUTPUT_DIR))    modules=pathlib,tempfile
+    VAR    ${folder}    ${dir}    scope=TEST
+    A Disposable Cluster    ${folder}    ${fault}
+
+The Outcomes Should Be
+    [Arguments]    ${rook}    ${cephadm}    ${upgrade}    ${passed}
+    ${raw}=    Get File    ${folder}/qualification.json
+    ${report}=    Evaluate    json.loads($raw)    modules=json
+    ${phases}=    Observed Phases
+    Should Be Equal    ${phases}    ${{['rook'] if $rook == 'FAIL' else ['rook', 'cephadm', 'upgrade']}}
+    Should Be Equal    ${report}[results]    ${{dict(rook=$rook, cephadm=$cephadm, upgrade=$upgrade)}}
+    Should Be Equal    ${report}[passed]    ${passed}

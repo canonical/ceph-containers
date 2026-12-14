@@ -18,6 +18,8 @@ Open `$out/report.html` or `$out/log.html`. The run also writes
 
 - `workflows.robot` checks schedule coverage, isolation, permissions and
   the release writer's treatment of failed or stale results and retries.
+- `candidate.robot` checks [Candidate qualification](../robot/candidate.md),
+  including input verification, soak failures and cleanup between clusters.
 - `tentacle.robot` exercises the real registry path, including partial
   writes and alias verification. It substitutes GitHub records locally.
 - `edge.robot` and `../robot/tentacle_revision.robot` exercise admission
