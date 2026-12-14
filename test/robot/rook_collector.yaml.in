@@ -1,0 +1,118 @@
+apiVersion: admissionregistration.k8s.io/v1beta1
+kind: MutatingAdmissionPolicy
+metadata:
+  name: canonical-ceph-beta-collector
+spec:
+  failurePolicy: Fail
+  reinvocationPolicy: Never
+  matchConstraints:
+    matchPolicy: Exact
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+        scope: Namespaced
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: rook-ceph
+        ceph.canonical.com/beta-collector: "true"
+    objectSelector:
+      matchLabels:
+        app: rook-ceph-crashcollector
+        rook_cluster: rook-ceph
+  matchConditions:
+    - name: rook-collector-replicaset
+      expression: >-
+        request.userInfo.username == "system:serviceaccount:kube-system:replicaset-controller" &&
+        has(object.metadata.generateName) &&
+        has(object.metadata.ownerReferences) &&
+        object.metadata.ownerReferences.exists(owner,
+          owner.apiVersion == "apps/v1" && owner.kind == "ReplicaSet" &&
+          has(owner.controller) && owner.controller &&
+          owner.name.startsWith("rook-ceph-crashcollector-") &&
+          object.metadata.generateName == owner.name + "-")
+    - name: approved-stock-container
+      expression: >-
+        size(object.spec.containers) == 1 &&
+        object.spec.containers.exists(c,
+          c.name == "ceph-crash" &&
+          c.image == "__CEPH_IMAGE__" &&
+          has(c.command) && c.command == ["ceph-crash"])
+    - name: original-ceph-identity
+      expression: >-
+        object.spec.containers.exists(c,
+          has(c.securityContext) &&
+          has(c.securityContext.runAsUser) && c.securityContext.runAsUser == 167 &&
+          has(c.securityContext.runAsGroup) && c.securityContext.runAsGroup == 167)
+  mutations:
+    - patchType: JSONPatch
+      jsonPatch:
+        expression: >-
+          [
+            JSONPatch{op: "replace", path: "/spec/containers/0/securityContext/runAsUser", value: 64045},
+            JSONPatch{op: "replace", path: "/spec/containers/0/securityContext/runAsGroup", value: 64045}
+          ]
+---
+apiVersion: admissionregistration.k8s.io/v1beta1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: canonical-ceph-beta-collector
+spec:
+  policyName: canonical-ceph-beta-collector
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: canonical-ceph-beta-collector
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Exact
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+        scope: Namespaced
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: rook-ceph
+        ceph.canonical.com/beta-collector: "true"
+    objectSelector:
+      matchLabels:
+        app: rook-ceph-crashcollector
+        rook_cluster: rook-ceph
+  matchConditions:
+    - name: rook-collector-replicaset
+      expression: >-
+        request.userInfo.username == "system:serviceaccount:kube-system:replicaset-controller" &&
+        has(object.metadata.generateName) &&
+        has(object.metadata.ownerReferences) &&
+        object.metadata.ownerReferences.exists(owner,
+          owner.apiVersion == "apps/v1" && owner.kind == "ReplicaSet" &&
+          has(owner.controller) && owner.controller &&
+          owner.name.startsWith("rook-ceph-crashcollector-") &&
+          object.metadata.generateName == owner.name + "-")
+    - name: approved-stock-container
+      expression: >-
+        size(object.spec.containers) == 1 &&
+        object.spec.containers.exists(c,
+          c.name == "ceph-crash" &&
+          c.image == "__CEPH_IMAGE__" &&
+          has(c.command) && c.command == ["ceph-crash"])
+  validations:
+    - expression: >-
+        object.spec.containers.exists(c,
+          has(c.securityContext) &&
+          has(c.securityContext.runAsUser) && c.securityContext.runAsUser == 64045 &&
+          has(c.securityContext.runAsGroup) && c.securityContext.runAsGroup == 64045)
+      message: The Beta fixture requires the approved Rook crash collector to run as 64045:64045
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: canonical-ceph-beta-collector
+spec:
+  policyName: canonical-ceph-beta-collector
+  validationActions: [Deny]

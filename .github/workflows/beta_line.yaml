@@ -1,0 +1,107 @@
+name: Test one Ceph release for Beta
+on:
+  workflow_call:
+    inputs:
+      line:
+        type: string
+        required: true
+      dry_run:
+        type: boolean
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  LINE: ${{ inputs.line }}
+
+jobs:
+  resolve:
+    if: github.repository == 'canonical/ceph-containers' && github.ref == 'refs/heads/qualification/beta/ceph-2168-multinode-951ae1a1d'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      subject: ${{ steps.pin.outputs.subject }}
+      image: ${{ steps.pin.outputs.image }}
+      state: ${{ steps.pin.outputs.state }}
+    steps:
+      - &checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - &crane
+        uses: ./.github/actions/setup-crane
+      - id: pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ceph_release.py "$LINE"
+
+  cephadm:
+    needs: resolve
+    if: inputs.dry_run || needs.resolve.outputs.state == 'qualify'
+    runs-on: self-hosted-linux-amd64-noble-large
+    timeout-minutes: 90
+    outputs: &observed
+      artifact_id: ${{ steps.report.outputs.artifact-id }}
+      attempt: ${{ github.run_attempt }}
+      digest: ${{ steps.test.outputs.digest }}
+    steps: &cluster
+      - *checkout
+      - *crane
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          version: '0.13.10'
+      - name: Prepare the disposable runner
+        run: test/robot/setup-beta-runner "$GITHUB_JOB"
+      - id: test
+        env:
+          IMAGE: ${{ needs.resolve.outputs.image }}
+        run: |
+          out="$RUNNER_TEMP/beta"
+          if [[ "$GITHUB_JOB" == rook ]]; then
+            # Use the new libvirt and KVM group membership for this process.
+            sudo -u "$USER" env "PATH=$PATH" "HOME=$HOME" test/robot/run-beta "$LINE" "$IMAGE" "$out" rook
+          else
+            test/robot/run-beta "$LINE" "$IMAGE" "$out" cephadm
+          fi
+          digest=$(cat "$out/$GITHUB_JOB/$GITHUB_JOB.digest")
+          test "$digest" = "${IMAGE##*@}"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - id: report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ inputs.line }}-beta-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/beta/${{ github.job }}
+          if-no-files-found: error
+
+  rook:
+    needs: resolve
+    if: inputs.dry_run || needs.resolve.outputs.state == 'qualify'
+    runs-on: self-hosted-linux-amd64-noble-large
+    timeout-minutes: 90
+    outputs: *observed
+    steps: *cluster
+
+  record:
+    needs: [resolve, cephadm, rook]
+    if: always() && needs.resolve.result == 'success' && (inputs.dry_run || needs.resolve.outputs.state == 'qualify')
+    runs-on: ubuntu-24.04
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - *checkout
+      - name: Record the digest and both test results
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: python3 scripts/promote-beta record
+      - id: upload
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ inputs.line }}-beta-qualification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qualification.json
+          if-no-files-found: error
