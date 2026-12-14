@@ -17,7 +17,9 @@ class BetaFixture:
     def configure_beta_fixture(self, repo):
         root = Path(__file__).resolve().parents[2]
         sys.path.insert(0, str(root / "scripts"))
-        path = root / "scripts/promote-tentacle-beta"
+        import ceph_release
+        self.resolve = ceph_release.resolve
+        path = root / "scripts/promote-beta"
         assert path.is_file(), "Production beta helper is missing"
         self.beta = SimpleNamespace(**runpy.run_path(str(path)))
         self.registry = self.beta.Registry(repo)
@@ -103,7 +105,7 @@ class BetaFixture:
             patch.object(self.registry, "manifest", read),
             patch.object(self.registry, "tag", side_effect=no_write),
         ):
-            return self.beta.resolve(self.registry, self.api)
+            return self.resolve(self.registry, self.api)
 
     @keyword
     def the_edge_digest_is_resolved(self):
@@ -123,10 +125,11 @@ class BetaFixture:
     @keyword
     def a_newer_run_publishes_beta(self):
         subject = self.resolve_tick()
-        self.beta.publish(self.registry, self.api, subject, "success")
+        self.beta.publish(self.registry, self.api, subject,
+                          cephadm_result="success", rook_result="success")
 
     @keyword
-    def publish_pinned_digest(self, outcome):
+    def publish_pinned_digest(self, cephadm_result, rook_result):
         tag = self.registry.tag
 
         def write(digest, alias):
@@ -139,7 +142,8 @@ class BetaFixture:
             tag(digest, alias)
 
         with patch.object(self.registry, "tag", write):
-            self.beta.publish(self.registry, self.api, self.subject, outcome)
+            self.beta.publish(self.registry, self.api, self.subject,
+                              cephadm_result, rook_result)
 
     @keyword
     def only_beta_aliases_were_written(self):

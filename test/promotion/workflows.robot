@@ -1,161 +1,160 @@
 *** Settings ***
-Documentation    Verify the release policy in the workflow definitions used by GitHub Actions.
-Library          OperatingSystem
+Documentation    Check decisions at the Actions boundary without a cluster or package access.
 Library          Collections
-Library          WorkflowSteps.py
+Library          OperatingSystem
+Library          BetaRun.py
 
 *** Test Cases ***
-Legacy Publishers Cannot Move Release Tags
+Retired Publishers Cannot Compete For The Same Tags
     Given Directory Should Exist    ${CURDIR}/../../.github/workflows
-    When The Workflow Files Are Listed
-    Then The Publisher Should Be Absent    publish_release.yaml
-    And The Publisher Should Be Absent    publish_hotfix.yaml
+    When The Publisher Names Are Listed
+    Then Should Not Contain    ${files}    promote_tentacle_beta.yaml
+    And Should Not Contain    ${files}    publish_release.yaml
+    And Should Not Contain    ${files}    publish_hotfix.yaml
 
-Pull Requests Check Promotion Without Registry Write Access
-    Given The Workflow File    build_and_test.yaml
-    When The Workflow Is Parsed
-    Then Pull Requests Run The Registry Suite Read Only
+The Edge Publisher Requires Admission And A Read Only Preflight
+    Given The Workflow    publish_edge
+    When The Workflow Is Loaded
+    Then Should Be Equal    ${workflow}[on][push][branches]    ${{['main']}}
+    And Should Be Equal    ${jobs}[release_to_registry][needs]    promotion-registry-tests
+    And Should Be Equal    ${jobs}[admit][needs]    release_to_registry
+    And Dictionary Should Not Contain Key    ${jobs}[admit]    if
+    And Dictionary Should Not Contain Key    ${jobs}[release_to_registry]    if
+    ${publish}=    Evaluate    next(s for s in $jobs['admit']['steps'] if s.get('id') == 'publish')
+    And Should Be Equal    ${publish}[env][DIGEST]    \${{ needs.release_to_registry.outputs.digest }}
+    And Should Be Equal    ${jobs}[publish_receipt][needs]    admit
+    And Should Be Equal    ${jobs}[promotion-registry-tests][permissions]    ${{dict(contents='read')}}
+    And Should Be Equal    ${workflow}[concurrency][cancel-in-progress]    false
 
-Canary And Edge Builds Use Local Rockcraft On Standard Runners
-    FOR    ${file}    ${job}    ${runner}    IN
-    ...    build_and_test.yaml    build-rock             ubuntu-latest
-    ...    publish_edge.yaml      release_to_registry    ubuntu-22.04
-        Given The Workflow File    ${file}
-        When The Workflow Is Parsed
-        Then The Build Uses Local Rockcraft    ${job}    ${runner}
+Pull Requests Validate The Workflow Without Registry Write Access
+    Given The Workflow    build_and_test
+    When The Workflow Is Loaded
+    Then Dictionary Should Contain Key    ${workflow}[on]    pull_request
+    And Should Be Equal    ${jobs}[promotion-registry-tests][uses]    ./.github/workflows/tentacle_promotion_registry_tests.yaml
+    And Should Be Equal    ${jobs}[promotion-registry-tests][permissions]    ${{dict(contents='read')}}
+    And Dictionary Should Not Contain Key    ${jobs}[promotion-registry-tests]    if
+
+Every Stable Line Runs Independently And Manual Runs Default To Read Only
+    Given The Workflow    promote_beta
+    When The Workflow Is Loaded
+    Then Should Be Equal    ${workflow}[on][schedule][0][cron]    17 */6 * * *
+    And Should Be Equal    ${workflow}[on][workflow_dispatch][inputs][dry_run][default]    true
+    And Should Be Equal    ${jobs}[release][with][dry_run]    \${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+    And Should Be Equal    ${jobs}[release][with][line]    \${{ matrix.line }}
+    And Should Be Equal    ${jobs}[release][strategy][fail-fast]    false
+    And Should Be Equal    ${jobs}[release][needs]    preflight
+    FOR    ${line}    IN    tentacle    squid    quincy
+        And List Should Contain Value    ${workflow}[on][workflow_dispatch][inputs][line][options]    ${line}
+        And Should Contain    ${jobs}[release][strategy][matrix][line]    "${line}"
     END
 
-The Reusable Cephadm Suite Uses The Caller Image Without Rebuilding
-    Given The Workflow File    cephadm_feature_smoke.yaml
-    When The Workflow Is Parsed
-    Then Only Manual And Reusable Calls Can Supply The Image
-    And The LXD Job Tests The Supplied Image And Retains Diagnostics
+Only The Writer Can Change Packages After Both Tests Pass
+    Given The Workflow    beta_line
+    When The Workflow Is Loaded
+    Then Dictionary Should Contain Key    ${workflow}[on]    workflow_call
+    And Dictionary Should Not Contain Key    ${workflow}[on]    workflow_dispatch
+    And Should Be Equal    ${jobs}[publish][permissions][packages]    write
+    And Should Contain    ${jobs}[publish][if]    !inputs.dry_run
+    And Should Contain    ${jobs}[publish][concurrency][group]    inputs.line
+    And Should Be Equal    ${jobs}[publish][concurrency][cancel-in-progress]    false
+    FOR    ${client}    IN    cephadm    rook
+        ${test}=    Evaluate    next(s for s in $jobs[$client]['steps'] if s.get('id') == 'test')
+        And Should Be Equal    ${test}[env][IMAGE]    \${{ needs.resolve.outputs.image }}
+    END
+    FOR    ${job}    IN    resolve    cephadm    rook    record
+        And List Should Contain Value    ${jobs}[publish][needs]    ${job}
+        And Should Contain    ${jobs}[publish][if]    needs.${job}.result == 'success'
+        ${access}=    Evaluate    $jobs[$job].get('permissions', $workflow['permissions'])
+        And Should Not Contain    ${{list($access.values())}}    write
+    END
 
-Only A Verified Edge Image Gets A Receipt
-    Given The Workflow File    publish_edge.yaml
-    When The Workflow Is Parsed
-    Then Only Main Can Start The Edge Writer
-    And Edge Admission Requires A Successful Registry Preflight
-    And Admission Uses The Digest Verified Before Publication
-    And Only An Admitted Release Can Publish Its Receipt
+A Qualification Record Retains Both Client Attempts Without Writing Tags
+    Given A Scheduled Beta Run    tentacle
+    When The Qualification Is Recorded
+    Then Should Be Equal    ${record}[reports][cephadm][attempt]    1
+    And Should Be Equal    ${record}[reports][rook][attempt]    2
+    And Should Be Equal    ${record}[subject][digest]    ${record}[reports][rook][digest]
+    And Should Be Equal    ${record}[subject][digest]    ${record}[reports][cephadm][digest]
+    And Only These Tags Changed
 
-Rook Verifies The Manifest Before Provisioning And Keeps Both Reports
-    Given The Workflow File    rook_image_smoke.yaml
-    When The Workflow Is Parsed
-    Then The Rook Preflight Should Gate Cluster Setup
-    And Cluster Setup Uses The Selected Kubernetes Version For Both Client And Server
-    And Both Rook Phases Should Check The Same Image And Retain Their Reports
+A Scheduled Retry Writes Only The Selected Release And Links Its Original Reports
+    FOR    ${line}    IN    tentacle    squid    quincy
+        Given A Scheduled Beta Run    ${line}
+        When Publication Is Attempted
+        Then Should Be Equal    ${status}    PASS    ${result}
+        And Should Be Equal    ${result}[qualification][attempt]    2
+        And Should Be Equal    ${result}[attempt]    3
+        And Should Be Equal    ${result}[mode]    written
+        IF    $line == 'quincy'
+            And Only These Tags Changed    quincy-beta
+        ELSE
+            And Only These Tags Changed    ${line}-beta-amd64    ${line}-beta
+        END
+    END
 
-Quincy Uses An Isolated Docker Node With Both Test Disks
-    Given The Workflow File    rook_image_smoke.yaml
-    When The Workflow Is Parsed
-    Then Only Quincy Uses The Docker Driver For Beta
-    And The Two Test Disks Are Prepared Before Minikube And Checked Before Rook
+An Unsuccessful Client Or Untrustworthy Report Prevents Publication
+    FOR    ${field}    ${value}    ${reason}    IN
+    ...    cephadm.result       failure     both clients must pass
+    ...    rook.result          cancelled   both clients must pass
+    ...    rook.digest          wrong       invalid rook report
+    ...    cephadm.artifact_id  ${EMPTY}    invalid cephadm report
+    ...    rook.artifact_id     11          invalid rook report
+    ...    rook.attempt         3           invalid rook report
+    ...    record.result        failure     invalid qualification attempt
+    ...    record.attempt       4           invalid qualification attempt
+    ...    saved                wrong       qualification differs
+    ...    expired              11          inconsistent artifact
+    ...    expired              22          inconsistent artifact
+    ...    expired              33          inconsistent artifact
+    ...    DRY_RUN              true        publication requires a live run
+    ...    GITHUB_REF           other       publication requires a live run
+    ...    GITHUB_EVENT_NAME    push        publication requires a live run
+    ...    LINE                 quincy      unexpected release
+        Given A Scheduled Beta Run    squid
+        And Change The Run    ${field}    ${value}
+        When Publication Is Attempted
+        Then Publication Was Refused    ${reason}
+        And Only These Tags Changed
+    END
 
-Beta Qualification Records Both Clients Against One Digest
-    Given The Workflow File    qualify_beta.yaml
-    When The Workflow Is Parsed
-    Then Manual Qualification Is Read Only On Main
-    And Cephadm And Rook Receive The Same Pinned Image
-    And Evidence Records The Subject And Both Results Even On Failure
-
-The Tentacle Pilot Publishes Only The Tested Digest
-    Given The Workflow File    promote_tentacle_beta.yaml
-    When The Workflow Is Parsed
-    Then The Pilot Sends The Pinned Image To Cephadm
-    And Only Main Can Publish After A Successful Smoke
-    And Only The Writer Has Package Write Access
+Edge Advancing After The Platform Write Leaves The Second Alias Untouched
+    FOR    ${line}    IN    tentacle    squid
+        Given A Scheduled Beta Run    ${line}
+        And Change The Run    drift    after-platform-write
+        When Publication Is Attempted
+        Then Publication Was Refused    edge changed since resolution
+        And Only These Tags Changed    ${line}-beta-amd64
+    END
 
 *** Keywords ***
-The Build Uses Local Rockcraft
-    [Arguments]    ${name}    ${runner}
-    ${workflow}=    The Parsed Workflow
-    ${job}=    Set Variable    ${workflow}[jobs][${name}]
-    Should Be Equal    ${job}[runs-on]    ${runner}
-    ${steps}=    Convert To String    ${job}[steps]
-    Should Contain    ${steps}    canonical/setup-lxd@
-    Should Contain    ${steps}    canonical/craft-actions/rockcraft-pack@
-    Should Not Contain    ${steps}    remote-build
-    Should Not Contain    ${steps}    LAUNCHPAD_CREDENTIALS
-
-Only Manual And Reusable Calls Can Supply The Image
-    ${workflow}=    The Parsed Workflow
-    ${triggers}=    Get Dictionary Keys    ${workflow}[on]
-    ${expected}=    Create List    workflow_call    workflow_dispatch
-    Lists Should Be Equal    ${triggers}    ${expected}
-    FOR    ${trigger}    IN    @{triggers}
-        ${image}=    Set Variable    ${workflow}[on][${trigger}][inputs][image]
-        Should Be Equal    ${image}[required]    true
-        Should Be Equal    ${image}[type]    string
-    END
-
-The LXD Job Tests The Supplied Image And Retains Diagnostics
-    ${workflow}=    The Parsed Workflow
-    ${job}=    Set Variable    ${workflow}[jobs][CephadmFeatureSmoke]
-    Should Be Equal    ${job}[runs-on]    self-hosted-linux-amd64-noble-large
-    Dictionary Should Not Contain Key    ${job}    needs
-    ${steps}=    Convert To String    ${job}[steps]
-    Should Not Contain    ${steps}    rockcraft-pack
-    Should Not Contain    ${steps}    actions/download-artifact
-    ${smoke}=    Evaluate    next(s for s in $job["steps"] if s.get("name") == "Run multi-node feature smoke tests")
-    Should Be Equal    ${smoke}[env][CEPH_IMAGE]    \${{ inputs.image }}
-    Should Be Equal    ${smoke}[run]    uvx --with tox-uv tox -e cephadm-smoke
-    Dictionary Should Not Contain Key    ${smoke}    continue-on-error
-    ${evidence}=    Evaluate    next(s for s in $job["steps"] if "ceph-health-samples.jsonl" in s.get("run", ""))
-    Should Contain    ${evidence}[run]    test -s output.xml
-    Should Contain    ${evidence}[run]    test -s ceph-health-samples.jsonl
-    ${upload}=    Evaluate    next(s for s in $job["steps"] if s.get("uses", "").startswith("actions/upload-artifact@"))
-    Should Be Equal    ${upload}[if]    always()
-    Should Be Equal    ${upload}[with][path]    ${smoke}[env][CEPH_LOG_DIR]
-    Should Be Equal    ${upload}[with][if-no-files-found]    error
-
-Only Quincy Uses The Docker Driver For Beta
-    ${workflow}=    The Parsed Workflow
-    ${steps}=    Set Variable    ${workflow}[jobs][smoke][steps]
-    ${setup}=    Evaluate    next(s for s in $steps if s.get("uses") == "./.github/workflows/canary-test-config")
-    Should Be Equal    ${setup}[with][minikube-driver]    \${{ inputs.line == 'quincy' && 'docker' || 'none' }}
-    ${commands}=    The Canary Setup Steps
-    ${server}=    Evaluate    next(s for s in $commands if "actions-setup-minikube@" in s.get("uses", ""))
-    Should Be Equal    ${server}[with][driver]    \${{ inputs.minikube-driver }}
-
-The Two Test Disks Are Prepared Before Minikube And Checked Before Rook
-    ${workflow}=    The Parsed Workflow
-    ${steps}=    Set Variable    ${workflow}[jobs][smoke][steps]
-    ${disks}=    Evaluate    next(s for s in $steps if "losetup --find --show" in s.get("run", ""))
-    ${setup}=    Evaluate    next(s for s in $steps if s.get("uses") == "./.github/workflows/canary-test-config")
-    ${deploy}=    Evaluate    next(s for s in $steps if "deploy_cluster_with_custom_image" in s.get("run", ""))
-    Should Be True    $steps.index($disks) < $steps.index($setup) < $steps.index($deploy)
-    Should Contain    ${disks}[run]    ROOK_CEPH_DEVICES=%s,%s
-    Should Contain    ${disks}[run]    GITHUB_ENV
-    Should Be True    $deploy["run"].index("docker exec minikube stat") < $deploy["run"].index("deploy_operator_with_custom_image")
-    Should Contain    ${deploy}[run]    useAllDevices: false
-    Should Not Contain    ${deploy}[run]    if [[ "$KUBERNETES_VERSION" == v1.35.0 ]]
-
-Cluster Setup Uses The Selected Kubernetes Version For Both Client And Server
-    ${workflow}=    The Parsed Workflow
-    ${steps}=    Set Variable    ${workflow}[jobs][smoke][steps]
-    ${setup}=    Evaluate    next(s for s in $steps if s.get("uses") == "./.github/workflows/canary-test-config")
-    Should Be Equal    ${setup}[with][kubernetes-version]    \${{ env.KUBERNETES_VERSION }}
-    Should Be Equal    ${setup}[with][collector-admission]    \${{ env.KUBERNETES_VERSION == 'v1.35.0' && 'true' || 'false' }}
-    ${deploy}=    Evaluate    next(s for s in $steps if 'deploy_cluster_with_custom_image' in s.get('run', ''))['run']
-    Should Be True    $deploy.index('setup-rook-collector') < $deploy.index('deploy_operator_with_custom_image')
-    Should Contain    ${deploy}    metricsDisabled: true
-    ${commands}=    The Canary Setup Steps
-    ${client}=    Evaluate    next(s for s in $commands if "kubectl.sha256" in s.get("run", ""))
-    ${server}=    Evaluate    next(s for s in $commands if "actions-setup-minikube@" in s.get("uses", ""))
-    Should Be True    $commands.index($client) < $commands.index($server)
-    Should Be Equal    ${client}[env][KUBERNETES_VERSION]    \${{ inputs.kubernetes-version }}
-    Should Be Equal    ${server}[with][kubernetes version]    \${{ inputs.kubernetes-version }}
-    Should Contain    ${server}[with][start args]    inputs.collector-admission == 'true'
-    Should Contain    ${server}[with][start args]    --extra-config=apiserver.feature-gates=MutatingAdmissionPolicy=true
-    Should Contain    ${server}[with][start args]    --extra-config=apiserver.runtime-config=admissionregistration.k8s.io/v1beta1=true
-    Should Contain    ${client}[run]    sha256sum --check
-    Should Contain    ${client}[run]    GITHUB_PATH
-
-The Workflow Files Are Listed
+The Publisher Names Are Listed
     ${files}=    List Files In Directory    ${CURDIR}/../../.github/workflows
-    VAR    ${workflows}    ${files}    scope=TEST
+    VAR    ${files}    ${files}    scope=TEST
 
-The Publisher Should Be Absent
-    [Arguments]    ${filename}
-    Should Not Contain    ${workflows}    ${filename}
+The Qualification Is Recorded
+    ${record}=    Run The Beta Command    record
+    VAR    ${record}    ${record}    scope=TEST
+
+The Workflow
+    [Arguments]    ${name}
+    VAR    ${name}    ${name}    scope=TEST
+
+The Workflow Is Loaded
+    ${workflow}=    Load Workflow    ${name}
+    VAR    ${workflow}    ${workflow}    scope=TEST
+    VAR    ${jobs}    ${workflow}[jobs]    scope=TEST
+
+Publication Is Attempted
+    ${status}    ${result}=    Run Keyword And Ignore Error    Run The Beta Command
+    VAR    ${status}    ${status}    scope=TEST
+    VAR    ${result}    ${result}    scope=TEST
+
+Publication Was Refused
+    [Arguments]    ${reason}
+    Should Be Equal    ${status}    FAIL
+    Should Contain    ${result}    ${reason}
+
+Only These Tags Changed
+    [Arguments]    @{expected}
+    ${tags}=    Observed Writes
+    Should Be Equal    ${tags}    ${expected}

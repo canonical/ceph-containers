@@ -45,12 +45,12 @@ uvx --with tox-uv tox -e cephadm-smoke-dryrun
 ```
 
 Use the [promotion guide](test/promotion/README.md) to install the local
-prerequisites. Run the registry, workflow and simulated Rook scenarios with
-the same command CI uses.
+prerequisites. Run the offline registry and workflow scenarios with the
+same command CI uses.
 
 ```sh
 test/promotion/run.sh --outputdir "$(mktemp -d)"
 ```
 
-See the [Cephadm guide](test/README.md) and [Rook guide](test/robot/rook_smoke.md)
+See the [Cephadm guide](test/README.md) and [Beta guide](docs/publishing-and-promotion.md#run-the-two-tests-locally)
 for live commands and cluster requirements.

@@ -304,8 +304,9 @@ def emit(subject):
     print(json.dumps(subject, indent=2))
     if output := os.getenv("GITHUB_OUTPUT"):
         with open(output, "a") as stream:
-            for key, value in subject.items():
-                print(f"{key}={value}", file=stream)
+            print("subject=" + json.dumps(subject), file=stream)
+            print("state=" + subject["state"], file=stream)
+            print("image=" + subject["image"], file=stream)
 
 
 if __name__ == "__main__":

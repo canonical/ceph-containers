@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Publish a single qualified Ceph manifest under the line's writer lock."""
+
+from hashlib import sha256
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import re
+import sys
+from urllib.parse import quote
+from zipfile import BadZipFile, ZipFile
+
+from ceph_release import (DIGEST, GITHUB_REPO, IMAGE_REPO, RELEASES,
+                          PromotionError, Registry, check_revision, command,
+                          github, read_aliases, receipt_tag, require,
+                          verify_receipt)
+
+
+def retained_artifact(artifact_id, name, run_id, sha):
+    """Look up an immutable Actions artifact by ID, including on retries."""
+    require(re.fullmatch(r"[1-9][0-9]*", artifact_id or ""),
+            f"invalid artifact ID for {name}")
+    artifact = github(f"actions/artifacts/{artifact_id}")
+    run = artifact.get("workflow_run") or {}
+    require(str(artifact.get("id")) == artifact_id
+            and artifact.get("name") == name
+            and artifact.get("expired") is False
+            and artifact.get("size_in_bytes", 0) > 0
+            and DIGEST.fullmatch(artifact.get("digest") or "")
+            and str(run.get("id")) == run_id and run.get("head_sha") == sha,
+            f"missing, expired or inconsistent artifact: {name}")
+    return artifact
+
+
+CLIENTS = ("cephadm", "rook")
+
+
+def qualification(needs, run_id, attempt, sha):
+    return {
+        "run": (f"https://github.com/{GITHUB_REPO}/actions/runs/"
+                f"{run_id}/attempts/{attempt}"),
+        "workflow_sha": sha,
+        "subject": json.loads(needs["resolve"]["outputs"]["subject"]),
+        "results": {job: needs[job]["result"]
+                    for job in ("resolve", *CLIENTS)},
+        "reports": {job: needs[job]["outputs"] for job in CLIENTS},
+    }
+
+
+def check_results(record, line, attempt):
+    subject = record["subject"]
+    digest = subject["digest"]
+    require(subject["line"] == line and line in RELEASES
+            and DIGEST.fullmatch(digest)
+            and subject["image"] == f"{IMAGE_REPO}@{digest}",
+            "unexpected release or digest")
+    require(all(value == "success" for value in record["results"].values()),
+            "both clients must pass")
+    ids = set()
+    for client, report in record["reports"].items():
+        produced = report.get("attempt", "")
+        artifact = report.get("artifact_id", "")
+        require(report.get("digest") == digest
+                and re.fullmatch(r"[1-9][0-9]*", produced)
+                and int(produced) <= int(attempt)
+                and re.fullmatch(r"[1-9][0-9]*", artifact)
+                and artifact not in ids, f"invalid {client} report")
+        ids.add(artifact)
+
+
+def verify_qualification(record, artifact_id, attempt, run_id, sha):
+    line = record["subject"]["line"]
+    name = f"{line}-beta-qualification-{run_id}-{attempt}"
+    artifact = retained_artifact(artifact_id, name, run_id, sha)
+    path = f"repos/{GITHUB_REPO}/actions/artifacts/{artifact_id}/zip"
+    data = command("gh", "api", path)
+    require("sha256:" + sha256(data).hexdigest() == artifact["digest"],
+            "qualification archive checksum mismatch")
+    try:
+        with ZipFile(BytesIO(data)) as archive:
+            require(archive.namelist() == ["qualification.json"]
+                    and archive.infolist()[0].file_size <= 65536,
+                    "invalid qualification archive")
+            saved = json.loads(archive.read("qualification.json"))
+    except (BadZipFile, ValueError) as error:
+        raise PromotionError("unreadable qualification archive") from error
+
+    require(saved == record, "qualification differs from test results")
+    for client, report in record["reports"].items():
+        name = f"{line}-beta-{client}-{run_id}-{report['attempt']}"
+        retained_artifact(report["artifact_id"], name, run_id, sha)
+
+
+def publish(registry, api, subject, cephadm_result, rook_result):
+    require(cephadm_result == rook_result == "success",
+            "both smokes must succeed to publish")
+    line = subject["line"]
+    require(line in RELEASES and subject["state"] == "qualify",
+            "invalid qualification subject")
+    policy = RELEASES[line]
+    digest = subject["digest"]
+    previous = subject["previous"]
+    require(DIGEST.fullmatch(digest) and
+            (previous == "absent" or DIGEST.fullmatch(previous)) and
+            previous != digest and
+            subject["image"] == f"{registry.repo}@{digest}",
+            "invalid pinned or previous digest")
+
+    tag = receipt_tag(subject["revision"], line)
+    release = api(f"releases/tags/{quote(tag, safe='')}")
+    observed = verify_receipt(api, release, digest, line)
+    require(all(subject[key] == value for key, value in observed.items()),
+            "edge receipt changed since resolution")
+    check_revision(registry, subject["revision"], digest)
+
+    aliases = policy.beta
+    current = read_aliases(registry, aliases, optional=True)
+    expected = (digest,) * len(aliases)
+    before = (previous,) * len(aliases)
+    # The original pin can finish an interrupted platform-first pair.
+    partial = len(aliases) == 2 and current == (digest, previous)
+    require(current in (before, expected) or partial,
+            f"beta changed since resolution: observed {current}")
+    needs_write = current != expected
+    for alias, actual in zip(aliases, current):
+        if actual == digest:
+            continue
+        require(read_aliases(registry, policy.edge)
+                == (digest,) * len(policy.edge),
+                "edge changed since resolution")
+        registry.tag(digest, alias)
+        require(registry.manifest(alias)[0] == digest,
+                f"post-write verification failed for {alias}")
+    require(read_aliases(registry, aliases) == expected,
+            "final verification failed for beta")
+    return {"line": line, "digest": digest, "aliases": list(aliases),
+            "previous": previous, "verified": True,
+            "mode": "written" if needs_write else "verified-only"}
+
+
+def main(action):
+    env = os.environ
+    needs = json.loads(env["RESULTS"])
+    run_id, sha = env["GITHUB_RUN_ID"], env["GITHUB_SHA"]
+    current = env["GITHUB_RUN_ATTEMPT"]
+    if action == "record":
+        record = qualification(needs, run_id, current, sha)
+        Path("qualification.json").write_text(json.dumps(record, indent=2))
+        check_results(record, env["LINE"], current)
+        return
+
+    require(action == "publish" and env.get("DRY_RUN") == "false"
+            and env["GITHUB_REPOSITORY"] == GITHUB_REPO
+            and env["GITHUB_REF"] == "refs/heads/main"
+            and env["GITHUB_EVENT_NAME"] in {"workflow_dispatch", "schedule"},
+            "publication requires a live run on canonical main")
+    # A writer-only retry can use an earlier qualification in this run.
+    ref = needs["record"]["outputs"]
+    attempt = ref.get("attempt", "")
+    require(needs["record"]["result"] == "success"
+            and re.fullmatch(r"[1-9][0-9]*", attempt)
+            and int(attempt) <= int(current), "invalid qualification attempt")
+    record = qualification(needs, run_id, attempt, sha)
+    check_results(record, env["LINE"], attempt)
+    verify_qualification(record, ref["artifact_id"], attempt, run_id, sha)
+    result = publish(Registry(IMAGE_REPO), github, record["subject"],
+                     needs["cephadm"]["result"], needs["rook"]["result"])
+    result.update(run_id=run_id, qualification=ref, attempt=current,
+                  workflow_sha=sha)
+    Path("publication.json").write_text(json.dumps(result, indent=2) + "\n")
+    with open(env["GITHUB_STEP_SUMMARY"], "a") as stream:
+        print(f"Verified {', '.join(result['aliases'])} at {result['digest']}",
+              file=stream)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

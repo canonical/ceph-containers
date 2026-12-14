@@ -17,25 +17,13 @@ import uuid
 GIB = 1024**3
 HEARTBEAT_SECONDS = 30
 WORK = "/root/ceph-feature-smoke"
-# Official curl 8.24.0, pinned to the linux/amd64 manifest.
-RGW_CURL_IMAGE = (
-    "quay.io/curl/curl@sha256:"
-    "dfbd2ed6ce77105eeb4d1311db1b852c8263bc77d14f69bc1324002f1bbfee3a"
-)
-GUESTS = {"quincy": "ubuntu:22.04", "squid": "ubuntu:24.04",
-          "tentacle": "ubuntu:26.04"}
-
-
-def rgw_tls_spec(series, port, pem=None):
-    spec = {"ssl": True, "rgw_frontend_type": "beast",
-            "rgw_frontend_port": port}
-    if series in {"quincy", "squid"}:
-        if not pem:
-            raise ValueError("RGW needs a certificate and private key PEM")
-        spec["rgw_frontend_ssl_certificate"] = pem
-    else:
-        spec["generate_cert"] = True
-    return spec
+BETA_RELEASES = {"quincy": ("17.2.", "ubuntu:22.04"),
+                 "squid": ("19.2.", "ubuntu:24.04"),
+                 "tentacle": ("20.2.", "ubuntu:26.04")}
+IMAGE_MANIFESTS = {"application/vnd.oci.image.manifest.v1+json",
+                   "application/vnd.docker.distribution.manifest.v2+json"}
+TRANSIENT_HEALTH = {"MON_CLOCK_SKEW", "PG_AVAILABILITY", "PG_DEGRADED",
+                    "CEPHADM_STRAY_DAEMON"}
 
 
 def check_capacity(cpus, memory, disk, kvm):
@@ -108,25 +96,25 @@ def osds_ready(status, count):
                ("num_osds", "num_up_osds", "num_in_osds"))
 
 
-def python_frames(text):
-    # Keep code locations only. Tracebacks can include credentials in source
-    # lines, exception messages and local variables.
-    return re.findall(
-        r'File "(?:[^"\n]*/)?([\w.-]+\.py)", line (\d+), in ([\w<>]+)',
-        text)
+def beta_core_ready(rows, hosts, image):
+    for kind, count in (("mon", 3), ("mgr", 2), ("osd", 3)):
+        placement = [row.get("hostname") for row in rows
+                     if row.get("daemon_type") == kind]
+        if len(placement) != count or len(set(placement)) != count:
+            return False
+    return (all(row.get("hostname") in hosts for row in rows)
+            and daemons_ready(rows, len(rows), image))
 
 
-def crash_summary(report):
-    summary = {
-        key: report[key] for key in (
-            "crash_id", "timestamp", "entity_name", "process_name",
-            "mgr_module", "mgr_module_caller", "mgr_python_exception",
-            "stack_sig")
-        if isinstance(report.get(key), str)
-        and re.fullmatch(r"[\w.:+-]{1,160}(?: \w+)?", report[key])
-    }
-    summary["frames"] = python_frames("\n".join(report.get("backtrace", [])))
-    return summary
+def beta_health_ready(sample):
+    if sample["crashes"] or sample["crash_hosts"]:
+        raise ValueError(f"Cephadm recorded crashes: {sample}")
+    if sample["status"] == "HEALTH_OK" and not sample["checks"]:
+        return True
+    if (sample["status"] == "HEALTH_WARN" and sample["checks"]
+            and set(sample["checks"]) <= TRANSIENT_HEALTH):
+        return False
+    raise ValueError(f"Unexpected Cephadm health: {sample}")
 
 
 def wait_for(label, probe, timeout=360, interval=5):
@@ -208,12 +196,13 @@ class Commands:
 
 
 class Cluster:
-    def __init__(self, rock, output, image=None, progress=None):
+    def __init__(self, rock, output, image=None, progress=None, *,
+                 beta_line=""):
         self.rock = rock
         self.requested_image = image
+        self.beta_line = beta_line
+        self.guest_image = "ubuntu:26.04"
         self.source_metadata = {}
-        self.series = "tentacle"
-        self.guest_image = GUESTS[self.series]
         self.output = output
         self.cmd = Commands(output, progress=progress)
         suffix = uuid.uuid4().hex[:8]
@@ -242,16 +231,6 @@ class Cluster:
                          "shell", "--mount", f"{WORK}:/work", "--",
                          *args, **kwargs)
 
-    def rgw_curl(self, *args, credentials):
-        # The fixture files are root-owned. Drop capabilities and keep the
-        # writable bind mount scoped to this fixture's working directory.
-        return self.node(
-            self.nodes[0], "docker", "run", "--rm", "-i", "--network=host",
-            "--user=0:0", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-            "--read-only", "--volume", f"{WORK}:{WORK}", "--entrypoint",
-            "curl", RGW_CURL_IMAGE, "--disable", "--config", "-", *args,
-            input=f"user = {json.dumps(credentials)}\n", sensitive=True)
-
     def ceph(self, *args, **kwargs):
         return self.container("ceph", *args, **kwargs)
 
@@ -263,39 +242,9 @@ class Cluster:
                   path, input=text, sensitive=True)
 
     def pin_image(self):
-        # NFS and iSCSI are CEPH_IMAGE_TYPES on the supported releases;
-        # they use the same container_image option as core and mirror daemons.
+        # Ceph 20.2 includes NFS and iSCSI in CEPH_IMAGE_TYPES; they use the
+        # same container_image option as the core and mirror daemons.
         self.ceph("config", "set", "global", "container_image", self.image)
-
-    def configure_stray_checks(self):
-        # Tentacle can retain a removed RGW in health for 30 minutes.
-        # Recheck more often on these disposable guests. Never mute a check.
-        option = "mgr/cephadm/stray_daemon_check_interval"
-        if self.series == "tentacle":
-            self.ceph("config", "set", "mgr", option, "30")
-
-    def place_core_daemons(self):
-        # A registered host is not necessarily schedulable yet. Observe
-        # the default crash daemon on each host before naming it in a spec.
-        hosts = set(self.nodes)
-
-        def refreshed():
-            rows = self.ceph_json("orch", "ps", "--daemon_type", "crash",
-                                  "--refresh")
-            pending = hosts - {row.get("hostname") for row in rows}
-            if pending:
-                raise RuntimeError("No crash daemon observed on: " +
-                                   ", ".join(sorted(pending)))
-            return daemons_ready(rows, len(hosts), self.image)
-
-        with self.cmd.activity("Waiting for Cephadm to refresh every host"):
-            # Jammy guests can need over six minutes for both new hosts.
-            wait_for("running crash daemons on all fixture hosts", refreshed,
-                     timeout=720 if self.series == "quincy" else 360)
-        self.ceph("orch", "apply", "mon", "--placement",
-                  "3 " + " ".join(self.nodes))
-        self.ceph("orch", "apply", "mgr", "--placement",
-                  "2 " + " ".join(self.nodes[:2]))
 
     def service_ready(self, name, count=1):
         wait_for(name, lambda: daemons_ready(self.ceph_json(
@@ -311,52 +260,61 @@ class Cluster:
             "orch", "ps", "--service_name", name, "--refresh"))
 
     def resolve_source(self):
+        if self.beta_line:
+            if self.beta_line not in BETA_RELEASES:
+                raise ValueError(f"Unsupported Beta release: {self.beta_line}")
+            image = image_reference(self.requested_image)
+            name, at, _ = image.partition("@")
+            if not at or ":" in name.rsplit("/", 1)[-1]:
+                raise ValueError("Beta requires a pinned manifest reference")
+            manifest = json.loads(self.cmd.run([
+                "rockcraft.skopeo", "inspect", "--raw", f"docker://{image}"]))
+            if manifest.get("mediaType") not in IMAGE_MANIFESTS:
+                raise ValueError("Beta requires a single image manifest")
         if self.requested_image:
             image_reference(self.requested_image)
-            source = f"docker://{self.requested_image}"
-        else:
-            source = f"oci-archive:{self.rock}"
-        # Pick the guest and service configuration before creating any VMs.
-        info = json.loads(self.cmd.run([
-            "rockcraft.skopeo", "--override-arch", "amd64", "inspect",
-            "--no-tags", source]))
-        if info.get("Architecture") != "amd64" or info.get("Os") != "linux":
-            raise RuntimeError("Expected a linux/amd64 candidate image")
-        labels = info.get("Labels") or {}
-        if labels.get("ceph") != "True":
-            raise RuntimeError("Candidate lacks cephadm's ceph=True label")
-        version = labels.get("org.opencontainers.image.version", "")
-        self.series = {"17": "quincy", "19": "squid"}.get(
-            version.partition(".")[0], "tentacle")
-        self.guest_image = GUESTS[self.series]
-        self.source_metadata = {"platform": "linux/amd64", "version": version}
-        if self.requested_image:
+            info = json.loads(self.cmd.run([
+                "rockcraft.skopeo", "--override-arch", "amd64", "inspect",
+                "--no-tags", f"docker://{self.requested_image}"]))
+            if (info.get("Architecture") != "amd64"
+                    or info.get("Os") != "linux"):
+                raise RuntimeError("Expected a linux/amd64 candidate image")
+            labels = info.get("Labels") or {}
+            if labels.get("ceph") != "True":
+                raise RuntimeError("Candidate lacks cephadm's ceph=True label")
             pinned = pinned_reference(self.requested_image, info["Digest"])
-            self.source_metadata.update(requested_image=self.requested_image,
-                                        source_image=pinned)
+            self.source_metadata = {"requested_image": self.requested_image,
+                                    "source_image": pinned,
+                                    "platform": "linux/amd64"}
+            if self.beta_line:
+                prefix, self.guest_image = BETA_RELEASES[self.beta_line]
+                version = labels.get("org.opencontainers.image.version") or ""
+                if not re.fullmatch(re.escape(prefix) + r"[0-9]+", version):
+                    raise ValueError(
+                        f"{self.beta_line} image has version {version!r}")
+                if info["Digest"] != pinned.rpartition("@")[2]:
+                    raise ValueError("Registry returned a different digest")
+                self.source_metadata.update(series=self.beta_line,
+                                            version=version,
+                                            guest_image=self.guest_image)
             return f"docker://{pinned}"
-        manifest = info.get("Digest") or ""
-        if not re.fullmatch(r"sha256:[0-9a-f]{64}", manifest):
-            raise RuntimeError("ROCK must have a sha256 manifest digest")
         digest = hashlib.sha256()
         with self.rock.open("rb") as stream:
             for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(chunk)
-        self.source_metadata.update(rock=self.rock.name,
-                                    archive_digest=manifest,
-                                    sha256=digest.hexdigest())
-        return source
+        self.source_metadata = {"rock": self.rock.name,
+                                "sha256": digest.hexdigest()}
+        return f"oci-archive:{self.rock}"
 
     def mirror_candidate(self, source, tagged):
         copy = ["rockcraft.skopeo", "--insecure-policy", "--override-arch",
                 "amd64", "copy", "--dest-tls-verify=false"]
-        if source.startswith("oci-archive:"):
-            expected_digest = self.source_metadata.get("archive_digest")
-        else:
+        expected_digest = None
+        if source.startswith("docker://"):
             expected_digest = source.rpartition("@")[2]
-        if not re.fullmatch(r"sha256:[0-9a-f]{64}", expected_digest or ""):
-            raise RuntimeError("Candidate source must include its digest")
-        copy.append("--preserve-digests")
+            if not re.fullmatch(r"sha256:[0-9a-f]{64}", expected_digest):
+                raise RuntimeError("Registry source must include its digest")
+            copy.append("--preserve-digests")
         self.cmd.run([*copy, source, f"docker://{tagged}"], timeout=600,
                      label="Copying the candidate to the fixture registry")
         image_info = json.loads(self.cmd.run([
@@ -365,70 +323,10 @@ class Cluster:
         if (image_info.get("Labels") or {}).get("ceph") != "True":
             raise RuntimeError("Candidate lacks cephadm's ceph=True label")
         digest = image_info.get("Digest")
-        if digest != expected_digest:
+        if expected_digest is not None and digest != expected_digest:
             raise RuntimeError(f"Candidate mirror digest {digest!r} does not "
                                f"match source digest {expected_digest}")
         return pinned_reference(tagged, digest or "")
-
-    def prepare_iscsi_guest(self, name):
-        # Jammy's minimal KVM kernel can lack target_core_user. Install
-        # the generic HWE kernel on the disposable gateway VM only.
-        if self.series != "quincy" or name != self.nodes[1]:
-            return
-        if self.node(name, "sh", "-c",
-                     "modprobe -n target_core_user && echo ready || echo no"
-                     ).strip() == "ready":
-            return
-        self.script(name, """
-export DEBIAN_FRONTEND=noninteractive
-apt-get update
-apt-get install -y linux-generic-hwe-22.04
-""", timeout=900, label="Installing the Jammy iSCSI guest kernel")
-        self.lxc("restart", name, timeout=300)
-        wait_for("restarted iSCSI guest",
-                 lambda: self.node(name, "true", timeout=15) == "",
-                 timeout=300)
-        self.node(name, "cloud-init", "status", "--wait", timeout=300)
-        self.node(name, "modprobe", "target_core_user")
-
-    def sync_clocks(self):
-        # Internet NTP is unreliable on runners. Use a common clock confined
-        # to this fixture. Keep Ceph's normal clock skew checks enabled.
-        seed, *peers = self.nodes
-        address = self.ips[seed]
-        config = f"local stratum 10\nbindaddress {address}\n"
-        config += "".join(f"allow {self.ips[peer]}\n" for peer in peers)
-        self.put(seed, "/etc/chrony/chrony.conf", config)
-        self.node(seed, "systemctl", "restart", "chrony")
-        for peer in peers:
-            self.put(peer, "/etc/chrony/chrony.conf",
-                     f"server {address} iburst minpoll 1 maxpoll 3\n"
-                     "makestep 0.01 5\n")
-            self.node(peer, "systemctl", "restart", "chrony")
-        for peer in peers:
-            self.node(peer, "chronyc", "waitsync", "45", "0.01", "0", "2",
-                      timeout=100, label=f"Synchronizing {peer} to {seed}")
-
-    def create_bridge(self):
-        mode = os.getenv("CEPH_SMOKE_NETWORK", "host")
-        if mode not in {"host", "lxd"}:
-            raise ValueError("CEPH_SMOKE_NETWORK must be host or lxd")
-        if self.lxc("remote", "get-default").strip() != "local":
-            raise RuntimeError("Select the local LXD server for this fixture")
-        if mode == "host" and os.geteuid() != 0:
-            raise RuntimeError(
-                "Use sudo or set CEPH_SMOKE_NETWORK=lxd for a managed bridge")
-        self.lxc("network", "create", self.network, "ipv4.address=auto",
-                 "ipv4.nat=true", "ipv4.firewall=true", "ipv6.address=none")
-        self.network_created = True
-        if mode == "lxd":
-            return
-        # CI runners may require additional forwarding rules on this bridge.
-        for rule in (["-i", self.network, "-j", "ACCEPT"],
-                     ["-o", self.network, "-m", "conntrack", "--ctstate",
-                      "RELATED,ESTABLISHED", "-j", "ACCEPT"]):
-            self.cmd.run(["iptables", "-I", "FORWARD", *rule])
-            self.rules.append(rule)
 
     def provision(self):
         memory = int(next(
@@ -441,9 +339,20 @@ apt-get install -y linux-generic-hwe-22.04
         # Resolve before creating VMs, and never re-read a mutable source tag.
         with self.cmd.activity("Resolving the candidate image"):
             source = self.resolve_source()
+        if self.beta_line:
+            if self.lxc("remote", "get-default").strip() != "local":
+                raise RuntimeError("Select the local LXD server for Beta")
         (self.output / "candidate.json").write_text(
             json.dumps(self.source_metadata, indent=2))
-        self.create_bridge()
+        self.lxc("network", "create", self.network, "ipv4.address=auto",
+                 "ipv4.nat=true", "ipv6.address=none")
+        self.network_created = True
+        # Scope firewall changes to our bridge; never flush the host firewall.
+        for rule in (["-i", self.network, "-j", "ACCEPT"],
+                     ["-o", self.network, "-m", "conntrack", "--ctstate",
+                      "RELATED,ESTABLISHED", "-j", "ACCEPT"]):
+            self.cmd.run(["iptables", "-I", "FORWARD", *rule])
+            self.rules.append(rule)
         for index, name in enumerate(self.nodes):
             self.lxc("init", "--vm", self.guest_image, name,
                      "--network", self.network, "--storage", "default",
@@ -463,7 +372,6 @@ apt-get install -y linux-generic-hwe-22.04
                     n, "true", timeout=15) == "", timeout=300)
             self.node(name, "cloud-init", "status", "--wait", timeout=300,
                       label=f"Waiting for cloud-init on {name}")
-            self.prepare_iscsi_guest(name)
             routes = json.loads(self.node(name, "ip", "-4", "-j", "route",
                                           "show", "default"))
             self.ips[name] = routes[0]["prefsrc"]
@@ -475,13 +383,19 @@ apt-get install -y docker.io openssh-server cephadm ceph-common \
 systemctl enable --now docker ssh chrony
 install -d -m 700 /root/.ssh /root/ceph-feature-smoke
 """, timeout=900, label=f"Installing Ceph and runtime packages on {name}")
-        self.sync_clocks()
         seed = self.nodes[0]
+        if self.beta_line:
+            self.sync_clocks()
         registry = f"{self.ips[seed]}:5000"
         for name in self.nodes:
             self.put(name, "/etc/docker/daemon.json",
                      json.dumps({"insecure-registries": [registry]}))
             self.node(name, "systemctl", "restart", "docker")
+        if self.beta_line:
+            # Retry the download only. Create the registry exactly once.
+            wait_for("fixture registry image", lambda: self.node(
+                seed, "docker", "pull", "registry:2", timeout=90),
+                timeout=180, interval=15)
         self.node(seed, "docker", "run", "-d", "--restart=always",
                   "--name", "registry", "-p", "5000:5000", "registry:2",
                   timeout=300, label="Starting the fixture registry")
@@ -492,14 +406,15 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
         (self.output / "candidate.json").write_text(json.dumps({
             **self.source_metadata, "image": self.image,
             "manifest_digest": self.image.rpartition("@")[2],
-            "series": self.series,
-            "guest_image": self.guest_image, "nodes": self.ips}, indent=2))
+            "nodes": self.ips}, indent=2))
         self.node(seed, "cephadm", "--image", self.image, "bootstrap",
                   "--mon-ip", self.ips[seed], "--skip-dashboard",
                   "--skip-monitoring-stack", timeout=900,
                   label="Bootstrapping Cephadm")
         self.pin_image()
-        self.configure_stray_checks()
+        if self.beta_line == "tentacle":
+            self.ceph("config", "set", "mgr",
+                      "mgr/cephadm/stray_daemon_check_interval", "30")
         # Keep this three-OSD fixture's tiny pools from growing between
         # scenarios. Set the default for service-created pools before turning
         # off autoscaling; leave the monitor's PG safety limit unchanged.
@@ -511,7 +426,16 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
                       "cat >> /root/.ssh/authorized_keys; "
                       "chmod 600 /root/.ssh/authorized_keys", input=public_key)
             self.ceph("orch", "host", "add", name, self.ips[name])
-        self.place_core_daemons()
+        if self.beta_line:
+            # A registered host may still need a Cephadm refresh to schedule.
+            with self.cmd.activity("Waiting for the Cephadm host refresh"):
+                wait_for("running crash daemons on all fixture hosts",
+                         self.crash_daemons_ready,
+                         timeout=720 if self.beta_line == "quincy" else 360)
+        self.ceph("orch", "apply", "mon", "--placement",
+                  "3 " + " ".join(self.nodes))
+        self.ceph("orch", "apply", "mgr", "--placement",
+                  "2 " + " ".join(self.nodes[:2]))
         # Fixed small-cache budget: these are functional, not throughput tests.
         self.ceph("config", "set", "osd", "osd_memory_target_autotune",
                   "false")
@@ -527,6 +451,61 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
                 "orch", "ps", "--daemon_type", "osd", "--refresh"),
                 3, self.image))
         self.put(seed, f"{WORK}/payload", "ceph-container-feature-smoke\n")
+
+    def sync_clocks(self):
+        # Synchronize over the private bridge without weakening skew checks.
+        seed, *peers = self.nodes
+        address = self.ips[seed]
+        config = f"local stratum 10\nbindaddress {address}\n"
+        config += "".join(f"allow {self.ips[peer]}\n" for peer in peers)
+        self.put(seed, "/etc/chrony/chrony.conf", config)
+        self.node(seed, "systemctl", "restart", "chrony")
+        for peer in peers:
+            self.put(peer, "/etc/chrony/chrony.conf",
+                     f"server {address} iburst minpoll 1 maxpoll 3\n"
+                     "makestep 0.01 5\n")
+            self.node(peer, "systemctl", "restart", "chrony")
+        for peer in peers:
+            self.node(peer, "chronyc", "waitsync", "45", "0.01", "0", "2",
+                      timeout=100, label=f"Synchronizing {peer} to {seed}")
+
+    def crash_daemons_ready(self):
+        rows = self.ceph_json("orch", "ps", "--daemon_type", "crash",
+                              "--refresh")
+        return ({row.get("hostname") for row in rows} == set(self.nodes)
+                and daemons_ready(rows, len(self.nodes), self.image))
+
+    def beta_cluster_digest(self):
+        rows = self.ceph_json("orch", "ps", "--refresh")
+        if not beta_core_ready(rows, self.nodes, self.image):
+            return None
+        monitors = {row["daemon_id"] for row in rows
+                    if row["daemon_type"] == "mon"}
+        quorum = self.ceph_json("quorum_status")["quorum_names"]
+        if len(monitors) != 3 or len(quorum) != 3 or set(quorum) != monitors:
+            return None
+        if not osds_ready(self.ceph_json("status"), len(self.nodes)):
+            return None
+        return self.image.rpartition("@")[2]
+
+    def health_sample(self):
+        health = json.loads(self.ceph("health", "detail", "--format=json",
+                                      timeout=30))
+        # Include archived reports, and keep full crash metadata out of logs.
+        reports = json.loads(self.ceph("crash", "ls", "--format=json",
+                                       timeout=30, sensitive=True))
+        if (not isinstance(health.get("checks"), dict)
+                or not isinstance(reports, list)):
+            raise ValueError("Unexpected Ceph health or crash report format")
+        crash_hosts = [name for name in self.nodes if self.node(
+            name, "find", "/var/lib/ceph", "-type", "f", "-path",
+            "*/crash/*", "-print", "-quit", timeout=15, sensitive=True)]
+        sample = {"timestamp": time.time(), "status": health["status"],
+                  "checks": sorted(health["checks"]), "crashes": len(reports),
+                  "crash_hosts": crash_hosts}
+        with (self.output / "ceph-health-samples.jsonl").open("a") as log:
+            log.write(json.dumps(sample) + "\n")
+        return sample
 
     def pool(self, name):
         self.ceph("osd", "pool", "create", name, "8")
@@ -547,56 +526,6 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
         return wait_for(f"{module} endpoint", lambda:
                         self.ceph_json("mgr", "services").get(module))
 
-    def crash_reports(self):
-        # ls includes archived crashes and the full metadata. Never log raw
-        # crash reports, even in commands.log.
-        reports = json.loads(self.ceph("crash", "ls", "--format=json",
-                                       timeout=30, sensitive=True))
-        if not isinstance(reports, list):
-            raise ValueError("Expected a list of Ceph crash reports")
-        return [crash_summary(report) for report in reports]
-
-    def health_sample(self):
-        health = json.loads(self.ceph("health", "detail", "--format=json",
-                                      timeout=30))
-        if not isinstance(health["checks"], dict):
-            raise ValueError("Expected Ceph health checks keyed by ID")
-        # A crash can reach a VM's spool before ceph-crash uploads it. These
-        # guests are fresh, so every crash file belongs to this test.
-        spools = []
-        for name in self.nodes:
-            if self.node(name, "find", "/var/lib/ceph", "-path",
-                         "*/crash/*/meta", "-print", "-quit", timeout=15):
-                spools.append(name)
-        sample = {
-            "timestamp": time.time(),
-            "status": health["status"],
-            "checks": sorted(health["checks"]),
-            "crashes": len(self.crash_reports()),
-            "crash_hosts": spools,
-        }
-        with (self.output / "ceph-health-samples.jsonl").open("a") as log:
-            log.write(json.dumps(sample) + "\n")
-        return sample
-
-    def manager_diagnostics(self):
-        # The standard journal tail usually misses startup. Extract only
-        # exception types and Python frame locations from the initial manager.
-        # journalctl --grep exits 1 for no matches, hiding a clean startup.
-        # Keep the short-lived guest's journal out of the command log.
-        journal = self.node(
-            self.nodes[0], "journalctl", "-b", "--no-pager", "--quiet",
-            "-o", "cat", "-u", "ceph-*@mgr.*", timeout=30, sensitive=True)
-        if not journal.strip():
-            raise RuntimeError("No manager journal entries available")
-        return {
-            "frames": python_frames(journal)[:200],
-            "exceptions": re.findall(
-                r"\b(\w+(?:Error|Exception)):", journal)[:200],
-            "calls": re.findall(
-                r"Exception calling (\w+) on ([\w-]+)", journal)[:200],
-        }
-
     def diagnostics(self):
         probes = [("runner-memory", ["free", "-h"]),
                   ("runner-disk", ["df", "-h"]),
@@ -609,7 +538,6 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
                     ("journal", ["journalctl", "--no-pager", "-n", "1500",
                                  "-u", "ceph-*", "-u", "docker"]),
                     ("disks", ["lsblk", "-f"]),
-                    ("clock", ["chronyc", "tracking"]),
                     ("kernel", ["journalctl", "--no-pager", "-k",
                                 "-n", "300"]),
                     ("containers", ["docker", "ps", "-a"]),
@@ -623,14 +551,6 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
                 text = str(error)
             (self.output / f"{label}.txt").write_text(self.cmd.redact(text))
         if self.image:
-            for name, probe in (("crashes", self.crash_reports),
-                                ("manager-startup", self.manager_diagnostics)):
-                try:
-                    result = probe()
-                except Exception as error:
-                    result = {"unavailable": type(error).__name__}
-                (self.output / f"ceph-{name}.json").write_text(
-                    json.dumps(result, indent=2))
             for name, args in (
                     ("status", ["status"]), ("health", ["health", "detail"]),
                     ("hosts", ["orch", "host", "ls"]),
@@ -643,10 +563,6 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
                     text = str(error)
                 (self.output / f"ceph-{name}.json").write_text(
                     self.cmd.redact(text))
-
-    def should_retain(self, status, *, retain_on_failure):
-        return (retain_on_failure and status == "FAIL"
-                and bool(self.cleanup_commands()))
 
     def cleanup_commands(self):
         commands = []
@@ -668,8 +584,7 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
             # sudo's default PATH need not include LXD installed as a snap.
             if args[0] == "lxc":
                 args = [shutil.which("lxc") or "lxc", *args[1:]]
-            lines.append(shlex.join(["sudo", *args] if os.geteuid() == 0
-                                    else args))
+            lines.append(shlex.join(["sudo", *args]))
         path.write_text("\n".join(lines) + "\n")
         return path
 

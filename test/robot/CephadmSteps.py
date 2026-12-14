@@ -1,6 +1,7 @@
 """Step implementations for the native Robot multi-node Cephadm suite."""
 from contextlib import ExitStack
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -11,8 +12,8 @@ from xml.etree import ElementTree
 from robot.api import logger
 from robot.api.deco import keyword, library
 
-from cephadm_fixture import (Cluster, daemons_ready, image_reference,
-                             osds_ready, rgw_tls_spec, wait_for, WORK)
+from cephadm_fixture import (Cluster, beta_health_ready, daemons_ready,
+                             image_reference, osds_ready, wait_for, WORK)
 
 
 @library(scope="SUITE", auto_keywords=False)
@@ -21,9 +22,10 @@ class CephadmSteps:
         self.cluster = None
         self.resources = None
         self.retain_on_failure = False
+        self.provisioned = False
 
     @keyword("Provision Cluster")
-    def provision(self, image, rock, output, retain_on_failure):
+    def provision(self, image, rock, output, retain_on_failure, beta_line=""):
         if retain_on_failure not in {"0", "1"}:
             raise ValueError("CEPH_SMOKE_RETAIN must be 0 or 1")
         self.retain_on_failure = retain_on_failure == "1"
@@ -34,17 +36,21 @@ class CephadmSteps:
             raise ValueError("ROCK must name a local OCI archive")
         if image:
             image_reference(image)
+        if os.geteuid() != 0:
+            raise RuntimeError(
+                "The live fixture needs sudo on a disposable LXD host")
         self.cluster = Cluster(archive, Path(output), image=image or None,
-                               progress=logger.console)
+                               progress=logger.console, beta_line=beta_line)
         self.cluster.provision()
+        self.provisioned = True
         logger.console("[fixture] Cluster ready; starting qualification")
 
     @keyword("Finalize Cluster")
     def finish(self, status):
         if self.cluster is None:
             return
-        retain = self.cluster.should_retain(
-            status, retain_on_failure=self.retain_on_failure)
+        retain = (self.retain_on_failure and self.provisioned
+                  and status == "FAIL")
         try:
             with self.cluster.cmd.activity("Collecting diagnostics"):
                 self.cluster.diagnostics()
@@ -80,10 +86,6 @@ class CephadmSteps:
         if {host["hostname"] for host in hosts} != set(c.nodes):
             raise RuntimeError("Not all three hosts are enrolled")
 
-    @keyword("Read Cephadm Health Sample")
-    def read_health_sample(self):
-        return self.cluster.health_sample()
-
     @keyword("all core daemons have started on the candidate image")
     def core_daemons(self):
         c = self.cluster
@@ -110,6 +112,31 @@ class CephadmSteps:
     def osds_up_in(self):
         wait_for("3 OSDs up/in", lambda: osds_ready(
             self.cluster.ceph_json("status"), 3), timeout=600)
+
+    @keyword("Read the running Cephadm storage digest")
+    def beta_digest(self):
+        return wait_for("pinned core daemons on three hosts and full quorum",
+                        self.cluster.beta_cluster_digest, timeout=600)
+
+    @keyword("Cephadm finishes healthy without crashes")
+    def beta_health(self):
+        def ready():
+            try:
+                sample = self.cluster.health_sample()
+            except RuntimeError as error:
+                raise ValueError("Cephadm health probe failed") from error
+            return beta_health_ready(sample)
+
+        with self.cluster.cmd.activity("Waiting for clean Cephadm health"):
+            wait_for("HEALTH_OK without Cephadm crashes", ready,
+                     timeout=180, interval=10)
+
+    @keyword("the RBD pool has three replicas")
+    def rbd_replicas(self):
+        pool = self.cluster.ceph_json("osd", "pool", "get", "smoke-rbd",
+                                      "size")
+        if pool.get("size") != 3:
+            raise RuntimeError(f"Expected three RBD pool replicas: {pool}")
 
     @keyword("a replicated RBD pool")
     def rbd_pool(self):
@@ -162,8 +189,8 @@ rm /mnt/smoke/probe
 
     def _s3(self, method, url, *args):
         c = self.cluster
-        response = c.rgw_curl(*self.s3_curl, "-X", method, *args, url,
-                              credentials=self.s3_credentials)
+        response = c.node(c.nodes[0], *self.s3_curl, "-X", method, *args, url,
+                          sensitive=True)
         body, _, status = response.rpartition("\n")
         if re.fullmatch(r"2[0-9]{2}", status):
             return
@@ -216,28 +243,19 @@ rm /mnt/smoke/probe
     def s3_bucket(self):
         c = self.cluster
         self.resources.callback(c.remove_service, "rgw.smoke")
-        port = 8443
-        legacy = c.series in {"quincy", "squid"}
-        ca = key = None
-        if legacy:
-            ca, key = self._fixture_certificate("RGW")
         spec = {"service_type": "rgw", "service_id": "smoke",
                 "placement": {"hosts": [c.nodes[2]]},
                 "config": {"debug_rgw": "2"},
-                "spec": rgw_tls_spec(c.series, port, key + ca if legacy
-                                     else None)}
+                "spec": {"ssl": True, "generate_cert": True,
+                         "rgw_frontend_type": "beast",
+                         "rgw_frontend_port": 8443}}
         c.put(c.nodes[0], f"{WORK}/rgw.json", json.dumps(spec))
-        try:
-            c.ceph("orch", "apply", "-i", "/work/rgw.json", sensitive=True)
-        finally:
-            c.node(c.nodes[0], "rm", "-f", f"{WORK}/rgw.json")
+        c.ceph("orch", "apply", "-i", "/work/rgw.json", sensitive=True)
         c.service_ready("rgw.smoke")
         daemon, = c.ceph_json("orch", "ps", "--service_name", "rgw.smoke")
         fsid = c.ceph_json("status")["fsid"]
         self.rgw_unit = f"ceph-{fsid}@{daemon['daemon_name']}.service"
-        if not legacy:
-            ca = c.ceph("orch", "certmgr", "cert", "get",
-                        "cephadm_root_ca_cert")
+        ca = c.ceph("orch", "certmgr", "cert", "get", "cephadm_root_ca_cert")
         c.put(c.nodes[0], f"{WORK}/rgw-ca.pem", ca)
         user = json.loads(c.container(
             "radosgw-admin", "user", "create", "--uid", "smoke",
@@ -246,12 +264,12 @@ rm /mnt/smoke/probe
                                 "--uid", "smoke")
         key = user["keys"][0]
         c.cmd.secrets.update((key["access_key"], key["secret_key"]))
-        self.s3_url = f"https://{c.ips[c.nodes[2]]}:{port}/smoke-bucket"
-        self.s3_credentials = f"{key['access_key']}:{key['secret_key']}"
-        self.s3_curl = ["-sS", "--proto", "=https", "--cacert",
+        self.s3_url = f"https://{c.ips[c.nodes[2]]}:8443/smoke-bucket"
+        self.s3_curl = ["curl", "-sS", "--proto", "=https", "--cacert",
                         f"{WORK}/rgw-ca.pem", "--connect-timeout", "10",
                         "--max-time", "30", "--write-out", r"\n%{http_code}",
-                        "--aws-sigv4", "aws:amz:us-east-1:s3"]
+                        "--aws-sigv4", "aws:amz:us-east-1:s3", "--user",
+                        f"{key['access_key']}:{key['secret_key']}"]
 
         def create_bucket():
             self._s3("PUT", self.s3_url)
@@ -313,29 +331,25 @@ rm /mnt/smoke/probe
         self.cluster.node(self.cluster.nodes[2], "cmp", f"{WORK}/nfs-expected",
                           "/mnt/nfs-smoke/nfs-probe")
 
-    def _fixture_certificate(self, component):
-        c = self.cluster
-        names = ",".join(f"IP:{ip}" for ip in c.ips.values())
-        with TemporaryDirectory(prefix="ceph-fixture-tls-") as tmp:
-            cert, key = Path(tmp) / "certificate.pem", Path(tmp) / "key.pem"
-            c.cmd.run(["openssl", "req", "-x509", "-newkey", "rsa:2048",
-                       "-nodes", "-sha256", "-days", "1", "-subj",
-                       f"/CN=Ceph {component} smoke", "-addext",
-                       f"subjectAltName={names}", "-keyout", str(key),
-                       "-out", str(cert)], sensitive=True)
-            key_pem = key.read_text()
-            c.cmd.secrets.update(key_pem.splitlines())
-            return cert.read_text(), key_pem
-
     @keyword("the dashboard has HTTPS enabled and a test user")
     def dashboard_user(self):
         c = self.cluster
         c.ceph("config", "set", "mgr", "mgr/dashboard/ssl", "true")
         c.ceph("mgr", "module", "enable", "dashboard")
-        # Cover all fixture IPs so verification survives a manager failover.
-        cert, key = self._fixture_certificate("Dashboard")
-        c.put(c.nodes[0], f"{WORK}/dashboard.pem", cert)
-        c.put(c.nodes[0], f"{WORK}/dashboard.key", key)
+        # The Dashboard advertises a VM IP. Include all fixture VM IPs as
+        # SANs so verification also works if the active mgr changes.
+        names = ",".join(f"IP:{ip}" for ip in c.ips.values())
+        with TemporaryDirectory(prefix="ceph-dashboard-tls-") as tmp:
+            cert, key = Path(tmp) / "certificate.pem", Path(tmp) / "key.pem"
+            c.cmd.run(["openssl", "req", "-x509", "-newkey", "rsa:2048",
+                       "-nodes", "-sha256", "-days", "1", "-subj",
+                       "/CN=Ceph Dashboard smoke", "-addext",
+                       f"subjectAltName={names}", "-keyout", str(key),
+                       "-out", str(cert)], sensitive=True)
+            key_pem = key.read_text()
+            c.cmd.secrets.update(key_pem.splitlines())
+            c.put(c.nodes[0], f"{WORK}/dashboard.pem", cert.read_text())
+            c.put(c.nodes[0], f"{WORK}/dashboard.key", key_pem)
         c.ceph("dashboard", "set-ssl-certificate", "-i", "/work/dashboard.pem")
         c.ceph("dashboard", "set-ssl-certificate-key", "-i",
                "/work/dashboard.key", sensitive=True)

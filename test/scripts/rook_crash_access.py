@@ -4,6 +4,7 @@ import json
 import os
 import pwd
 import stat
+import subprocess
 
 
 def directory(path):
@@ -26,7 +27,9 @@ if __name__ == "__main__":
     print(json.dumps({
         "uid": os.getuid(), "gid": os.getgid(),
         "ceph_uid": ceph.pw_uid, "ceph_gid": ceph.pw_gid,
-        "parent": directory("/var/lib/ceph"),
+        "crash_files": len(subprocess.check_output(
+            ["find", "/var/lib/ceph/crash", "-type", "f", "-name", "meta",
+             "-printf", "."])),
         "spool": directory("/var/lib/ceph/crash"),
         "posted": directory("/var/lib/ceph/crash/posted"),
     }))

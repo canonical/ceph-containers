@@ -9,26 +9,38 @@ Suite Teardown      Stop Disposable Registry
 Test Setup          Prepare Beta Promotion
 
 *** Test Cases ***
-Beta Promotes The Tested Digest Even If Edge Advances
+Beta Rejects A Stale Digest When Edge Advances
     Given Revision Is Admitted To Edge    ${REV_A}    ${A}
     And The Edge Digest Is Resolved
     And Revision Is Admitted To Edge    ${REV_B}    ${B}
-    When Beta Publication Is Attempted    success
-    Then Publication Should Succeed
+    When Beta Publication Is Attempted    success    success
+    Then Publication Should Fail    edge changed since resolution
     And The Pinned Revision And Digest Should Be    ${REV_A}    ${A}
-    And Both Beta Aliases Should Resolve To    ${A}
+    And Beta Aliases Should Not Exist
     And Both Edge Aliases Should Resolve To    ${B}
     And Both Revision Tags Should Retain Their Digests
     And Other Release Tags Should Still Resolve To    ${B}
+    And No Beta Writes Were Attempted
+
+Beta Publishes Only The Tested Digest
+    Given Revision Is Admitted To Edge    ${REV_A}    ${A}
+    And The Edge Digest Is Resolved
+    When Beta Publication Is Attempted    success    success
+    Then Publication Should Succeed
+    And Both Beta Aliases Should Resolve To    ${A}
     And Only Beta Aliases Were Written
 
-Failed Smoke Does Not Publish
+Both Smokes Must Succeed To Publish
     Given Revision Is Admitted To Edge    ${REV_A}    ${A}
     And Both Beta Aliases Point To    ${A}
     And Revision Is Admitted To Edge    ${REV_B}    ${B}
     And The Edge Digest Is Resolved
-    When Beta Publication Is Attempted    failure
-    Then Publication Should Fail    smoke did not succeed
+    FOR    ${result}    IN    failure    skipped    cancelled    ${EMPTY}
+        When Beta Publication Is Attempted    ${result}    success
+        Then Publication Should Fail    both smokes must succeed
+        When Beta Publication Is Attempted    success    ${result}
+        Then Publication Should Fail    both smokes must succeed
+    END
     And No Beta Writes Were Attempted
     And Both Beta Aliases Should Resolve To    ${A}
 
@@ -45,7 +57,7 @@ An Older Run Cannot Rewind Beta
     And The Edge Digest Is Resolved
     And Revision Is Admitted To Edge    ${REV_B}    ${B}
     And A Newer Run Publishes Beta
-    When Beta Publication Is Attempted    success
+    When Beta Publication Is Attempted    success    success
     Then Publication Should Fail    beta changed since resolution
     And Both Beta Aliases Should Resolve To    ${B}
 
@@ -63,16 +75,16 @@ Retrying The Original Run Repairs A Partial Publication
     And Revision Is Admitted To Edge    ${REV_B}    ${B}
     And The Edge Digest Is Resolved
     And The Second Beta Write Fails
-    When Beta Publication Is Attempted    success
+    When Beta Publication Is Attempted    success    success
     Then Publication Should Fail    injected registry failure
     And Tag Should Resolve To    tentacle-beta-amd64    ${B}
     And Tag Should Resolve To    tentacle-beta    ${A}
     When Beta Resolution Is Attempted
     Then Resolution Should Fail    beta aliases disagree
-    When Beta Publication Is Attempted    success
+    When Beta Publication Is Attempted    success    success
     Then Publication Should Succeed
     And Both Beta Aliases Should Resolve To    ${B}
-    When Beta Publication Is Attempted    success
+    When Beta Publication Is Attempted    success    success
     Then Publication Should Succeed
     And Both Beta Aliases Should Resolve To    ${B}
 
@@ -80,7 +92,7 @@ A Mismatch After Publication Fails Verification
     Given Revision Is Admitted To Edge    ${REV_A}    ${A}
     And The Edge Digest Is Resolved
     And The Second Write Leaves The Wrong Manifest    ${B}
-    When Beta Publication Is Attempted    success
+    When Beta Publication Is Attempted    success    success
     Then Publication Should Fail    post-write verification
     And Tag Should Resolve To    tentacle-beta    ${B}
 
@@ -114,7 +126,7 @@ A Reassigned Revision Cannot Be Published
     Given Revision Is Admitted To Edge    ${REV_A}    ${A}
     And The Edge Digest Is Resolved
     And Publish Tested Digest    ${B}    ${REV_A}
-    When Beta Publication Is Attempted    success
+    When Beta Publication Is Attempted    success    success
     Then Publication Should Fail    revision digest no longer matches
     And Beta Aliases Should Not Exist
 

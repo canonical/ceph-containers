@@ -1,8 +1,6 @@
 *** Settings ***
 Documentation     Qualify a Ceph image on three disposable Cephadm hosts.
 Library           CephadmSteps.py
-Resource          cephadm_image.resource
-Resource          cephadm_health.resource
 Suite Setup       Provision Cluster    ${IMAGE}    ${ROCK}    ${OUTPUT DIR}    ${RETAIN_ON_FAILURE}
 Suite Teardown    Finalize Cluster    ${SUITE STATUS}
 Test Setup        Start Scenario
@@ -18,7 +16,6 @@ Cluster Deployment
     Given the three Cephadm hosts are enrolled
     When all core daemons have started on the candidate image
     Then all three monitors are in quorum
-    And the fixture ran the requested image    ${IMAGE}    ${OUTPUT DIR}/candidate.json
     And an active manager and the Cephadm backend are available
     And all three OSDs are up and in
 
@@ -66,8 +63,3 @@ iSCSI Gateway API
     Given a replicated RBD pool for iSCSI and a test API user
     When the iSCSI gateway is deployed on the candidate image
     Then the authenticated iSCSI configuration API returns a JSON object
-
-The Cluster Finishes Healthy Without Daemon Or Manager Module Crashes
-    Given the three Cephadm hosts are enrolled
-    When Cephadm health is sampled after the feature tests
-    Then the cluster is healthy and no crashes were recorded

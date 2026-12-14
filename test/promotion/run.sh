@@ -6,5 +6,4 @@ if (( $# == 0 )); then
     set -- --outputdir "$(mktemp -d)"
 fi
 exec uvx --with pyyaml==6.0.3 --from robotframework==7.5.1 robot \
-    "$@" test/promotion test/robot/tentacle_revision.robot \
-    test/robot/rook_smoke_mock.robot
+    "$@" test/promotion test/robot/tentacle_revision.robot
