@@ -391,6 +391,11 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
             self.put(name, "/etc/docker/daemon.json",
                      json.dumps({"insecure-registries": [registry]}))
             self.node(name, "systemctl", "restart", "docker")
+        if self.beta_line:
+            # Retry the download only. Create the registry exactly once.
+            wait_for("fixture registry image", lambda: self.node(
+                seed, "docker", "pull", "registry:2", timeout=90),
+                timeout=180, interval=15)
         self.node(seed, "docker", "run", "-d", "--restart=always",
                   "--name", "registry", "-p", "5000:5000", "registry:2",
                   timeout=300, label="Starting the fixture registry")

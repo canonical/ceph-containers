@@ -69,6 +69,12 @@ uses a scoped admission policy to run the crash collector as the ROCK's
 Ceph user. Squid lacks ceph-exporter. Quincy's Rook v1.12.8 and Kubernetes
 v1.35.0 pairing is experimental and outside upstream support.
 
+The Rook test requires `HEALTH_OK` with no muted checks. The new Tentacle
+cluster requests only AES256K keys on supported versions (20.2.4 and later).
+It uses a userspace RADOS client. This test does not cover CSI kernel mounts.
+See [Rook's CephX guide](https://rook.io/docs/rook/v1.20/Storage-Configuration/Advanced/cephx-key-rotation/)
+before choosing a key policy for an existing cluster.
+
 ## Verify and recover publication
 
 The read-only jobs upload each client report and `qualification.json`.

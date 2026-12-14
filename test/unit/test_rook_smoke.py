@@ -7,6 +7,15 @@ import rook_smoke as rook  # noqa: E402
 
 
 class RookObservationTests(unittest.TestCase):
+    def test_label_race_requires_the_missing_worker_in_this_profile(self):
+        error = ('error applying worker node "m03" label: apply node labels: '
+                 'Error from server (NotFound): nodes "beta-123-m03" '
+                 'not found')
+        self.assertTrue(rook.worker_label_race(error, "beta-123"))
+        self.assertFalse(rook.worker_label_race(error, "beta-456"))
+        self.assertFalse(rook.worker_label_race(
+            error.replace("m03", "m02", 1), "beta-123"))
+
     def test_ambiguous_or_mounted_vm_disk_is_rejected(self):
         blank = dict(type="disk", size=8 * rook.GIB, name="/dev/vdb", ro=False,
                      fstype=None, mountpoint=None)
@@ -58,8 +67,9 @@ class RookObservationTests(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 rook.check_crash_access({**sample, **bad})
 
-    def test_muted_crash_prevents_healthy_result(self):
-        health = dict(status="HEALTH_OK", checks={},
-                      mutes=[{"code": "RECENT_CRASH"}])
-        with self.assertRaisesRegex(AssertionError, "health checks"):
-            rook.healthy({"health": health})
+    def test_muted_warnings_prevent_healthy_result(self):
+        for code in ("RECENT_CRASH", "AUTH_INSECURE_KEYS_ALLOWED"):
+            health = dict(status="HEALTH_OK", checks={},
+                          mutes=[{"code": code}])
+            with self.assertRaisesRegex(AssertionError, "Ceph health"):
+                rook.healthy({"health": health})

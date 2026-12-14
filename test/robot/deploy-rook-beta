@@ -36,7 +36,9 @@ jq -n --arg image "$image" --arg line "$line" --slurpfile disks "$out/disks.json
          mon:{count:3,allowMultiplePerNode:false},mgr:{count:1},crashCollector:{disable:false},
          storage:{useAllNodes:false,useAllDevices:false,nodes:($disks[0] | to_entries |
                   map({name:.key,devices:[{name:.value.device}]}))}}}
-  | if $line == "squid" then .spec.monitoring.metricsDisabled=true else . end' > "$out/cluster.json"
+  | if $line == "tentacle" then .spec.security.cephx.allowedCiphers=["aes256k"]
+    elif $line == "squid" then .spec.monitoring.metricsDisabled=true
+    else . end' > "$out/cluster.json"
 kubectl create -f "$out/cluster.json"
 kubectl -n rook-ceph wait --for=condition=Ready cephcluster/my-cluster --timeout=15m
 kubectl set image --local -f "$examples/toolbox.yaml" "rook-ceph-tools=$image" -o yaml | kubectl create -f -

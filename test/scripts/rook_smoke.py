@@ -19,10 +19,6 @@ ROBOT_DIR = Path(__file__).resolve().parents[1] / "robot"
 GIB = 1024 ** 3
 ROLES = {"mon": "mon", "mgr": "mgr", "osd": "osd", "tools": "rook-ceph-tools",
          "crashcollector": "ceph-crash", "exporter": "ceph-exporter"}
-AUTH_MUTES = {
-    "AUTH_INSECURE_CLIENT_KEY_TYPE", "AUTH_INSECURE_KEYS_ALLOWED",
-    "AUTH_INSECURE_KEYS_CREATABLE", "AUTH_INSECURE_ROTATING_SERVICE_KEY_TYPE",
-}
 TOOLBOX = "deploy/rook-ceph-tools"
 EXPORTER_PROBE = """from urllib.request import urlopen
 for line in urlopen("http://127.0.0.1:9926/metrics", timeout=5):
@@ -34,6 +30,12 @@ for line in urlopen("http://127.0.0.1:9926/metrics", timeout=5):
 def require(ok, message):
     if not ok:
         raise AssertionError(message)
+
+
+def worker_label_race(log, profile):
+    return any(f'error applying worker node "{node}" label:' in log and
+               f'NotFound): nodes "{profile}-{node}" not found' in log
+               for node in ("m02", "m03"))
 
 
 def storage_disk(devices, domain):
@@ -120,12 +122,8 @@ def check_crash_access(access):
 
 def healthy(status):
     health = status["health"]
-    require(health["status"] == "HEALTH_OK", f"Ceph health: {health}")
-    mutes = {item["code"] for item in health["mutes"]}
-    require(mutes <= AUTH_MUTES and all(
-        code in mutes and check["muted"] and check["severity"] == "HEALTH_WARN"
-        for code, check in health["checks"].items()),
-        f"Unexpected Ceph health checks: {health}")
+    require(health["status"] == "HEALTH_OK" and not health["mutes"]
+            and not health["checks"], f"Ceph health: {health}")
     require(len(set(status["quorum"])) == 3 and status["mgrmap"]["available"],
             "Expected three monitors in quorum and an available manager")
     osds = status["osdmap"]
@@ -224,15 +222,24 @@ class RookBeta:
         version = self._run("minikube", "version", "--short").decode().strip()
         require(version == "v1.38.1", f"Unexpected Minikube {version}")
         self.started = True
-        self._run("minikube", "-p", self.profile, "start", "--driver=kvm2",
-                  "--nodes=3", "--extra-disks=1", "--cpus=2", "--memory=6144",
-                  "--container-runtime=docker", "--cni=kindnet",
-                  f"--kubernetes-version={self.policy.kubernetes}",
-                  "--extra-config=apiserver.feature-gates="
-                  "MutatingAdmissionPolicy=true",
-                  "--extra-config=apiserver.runtime-config="
-                  "admissionregistration.k8s.io/v1beta1=true",
-                  timeout=1200, log="minikube.log")
+        start = ("minikube", "-p", self.profile, "start", "--driver=kvm2",
+                 "--nodes=3", "--extra-disks=1", "--cpus=2", "--memory=6144",
+                 "--container-runtime=docker", "--cni=kindnet",
+                 f"--kubernetes-version={self.policy.kubernetes}",
+                 "--extra-config=apiserver.feature-gates="
+                 "MutatingAdmissionPolicy=true",
+                 "--extra-config=apiserver.runtime-config="
+                 "admissionregistration.k8s.io/v1beta1=true")
+        try:
+            self._run(*start, timeout=1200, log="minikube.log")
+        except subprocess.CalledProcessError:
+            # kubernetes/minikube#24133: the label can precede registration.
+            log = (self.out / "minikube.log").read_text()
+            if not worker_label_race(log, self.profile):
+                raise
+            self._run("minikube", "-p", self.profile, "delete",
+                      timeout=300, log="reset.log")
+            self._run(*start, timeout=1200, log="minikube-retry.log")
         versions = json.loads(self._kubectl("version", "-o", "json"))
         self._save("kubernetes", versions)
         require(all(versions[k]["gitVersion"] == self.policy.kubernetes
