@@ -65,10 +65,11 @@ class CandidateSoak:
         self.io = (Rook(get("Rook")) if client == "rook"
                    else Cephadm(get("CephadmSteps").cluster))
         self.samples = Path(output) / "samples.jsonl"
-        self.fsid, digest = self.io.inspect("initial")
-        require(self.fsid and digest == image.split("@")[1],
+        self.fsid, self.source = self.io.inspect("initial")
+        require(self.fsid and self.source == image.split("@")[1],
                 "Initial image or cluster identity mismatch")
         self.baseline = self.previous = self._write_and_read()
+        self.start = time.monotonic()
 
     def _write_and_read(self):
         name = "probe-" + uuid4().hex
@@ -84,7 +85,9 @@ class CandidateSoak:
         for name, data in dict([self.baseline, self.previous]).items():
             require(self.io.read(name) == data, f"Data changed for {name}")
         self.previous = self._write_and_read()
-        sample = dict(phase=phase, time=time.time(), fsid=fsid, digest=digest,
+        sample = dict(phase=phase, time=time.time(), fsid=fsid,
+                      source=self.source, digest=digest,
+                      elapsed=time.monotonic() - self.start,
                       health="HEALTH_OK", object=self.previous[0])
         with self.samples.open("a") as log:
             print(json.dumps(sample), file=log)
@@ -93,14 +96,14 @@ class CandidateSoak:
     @keyword
     def observe_the_cluster(self, image, seconds: int, interval: int):
         require(0 < interval <= seconds, "Invalid sampling interval")
-        start = time.monotonic()
+        self.start = time.monotonic()
         for due in range(0, seconds + interval, interval):
-            deadline = start + min(due, seconds)
+            deadline = self.start + min(due, seconds)
             time.sleep(max(0, deadline - time.monotonic()))
             require(time.monotonic() < deadline + interval,
                     "Missed a complete sample interval")
             self.verify_cluster_and_data(image, f"sample-{min(due, seconds)}")
-        return time.monotonic() - start
+        return time.monotonic() - self.start
 
     @keyword
     def remove_rook_and_check_the_host(self):

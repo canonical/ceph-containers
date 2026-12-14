@@ -19,7 +19,8 @@ for **both** clients, including KVM, Minikube, libvirt, LXD, Rockcraft,
 passwordless sudo and registry read access. Install Python 3.10 or newer,
 uv, crane v0.21.5 and the GitHub CLI. Authenticate `gh` with Actions read
 access to `canonical/ceph-containers`. Run as a normal user from the repo
-root. Set `BETA_RUN` and `ATTEMPT` to the publication numbers.
+root. Set `BETA_RUN` and `ATTEMPT` to the publication numbers. The live
+runner rejects inherited `ROBOT_OPTIONS` to prevent accidental dry runs.
 
 ```sh
 set -e
@@ -44,7 +45,9 @@ uv run --no-project --with-requirements test/robot/requirements-cephadm-smoke.tx
    point release or a different series fail qualification.
 
 A failed test or cleanup stops the run. Check `qualification.json` for the
-inputs and phase results. Each phase has its own `report.html`, `log.html`,
+inputs, phase results, cluster IDs, elapsed times and sample counts.
+A pass requires 25 healthy samples for each soak and one readback on the
+upgraded cluster when applicable. Each phase has `report.html`, `log.html`,
 `output.xml` and diagnostics. Successful probes append to `samples.jsonl`.
 CI uploads the directory as `<line>-candidate-<run>-<attempt>`.
 

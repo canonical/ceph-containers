@@ -2,6 +2,7 @@
 from hashlib import sha256
 from io import BytesIO
 import json
+import os
 import sys
 from unittest.mock import Mock, patch
 from zipfile import ZipFile
@@ -105,6 +106,9 @@ class CandidateFixture:
 
     @keyword
     def simulate_soak(self):
+        return self._simulate_samples(self.output)
+
+    def _simulate_samples(self, folder):
         probe = soak.CandidateSoak()
         probe.io = Mock()
         probe.io.inspect.return_value = ("fsid", PIN)
@@ -112,7 +116,8 @@ class CandidateFixture:
             name, name)
         probe.io.read.side_effect = self.objects.get
         probe.fsid = "fsid"
-        probe.samples = self.output / "samples.jsonl"
+        probe.source = PIN
+        probe.samples = folder / "samples.jsonl"
         probe.baseline = probe.previous = probe._write_and_read()
         clock = Mock(now=0)
         clock.monotonic.side_effect = lambda: clock.now
@@ -131,12 +136,17 @@ class CandidateFixture:
         clock.sleep.side_effect = advance
         with patch.object(soak, "time", clock):
             clock.time.side_effect = clock.monotonic
-            return probe.observe_the_cluster("ceph@" + PIN, 7200, 300)
+            if folder.name == "upgrade":
+                probe.source, probe.start = NEXT, 0
+                return probe.verify_cluster_and_data("ceph@" + PIN, "upgraded")
+            duration = 300 if self.fault == "short" else 7200
+            return probe.observe_the_cluster("ceph@" + PIN, duration, 300)
 
     @keyword
     def simulate_cluster_sequence(self, stable=""):
         folder = self.output
-        inputs = dict(line="tentacle", image="ceph@" + PIN, stable=stable,
+        inputs = dict(line="tentacle", image="ceph@" + PIN,
+                      stable="ceph@" + NEXT if stable else "",
                       skip_reason="" if stable else "no Stable")
         (folder / "inputs.json").write_text(json.dumps(inputs))
 
@@ -149,8 +159,15 @@ class CandidateFixture:
             (folder / phase / "output.xml").write_text(
                 f'<robot><suite><test><status status="{result}"/>'
                 '</test></suite></robot>')
+            if result == "PASS" and self.fault != f"missing-{phase}":
+                self._simulate_samples(folder / phase)
+                if self.fault == "other-image":
+                    path = folder / phase / "samples.jsonl"
+                    path.write_text(path.read_text().replace(PIN, NEXT))
 
-        with patch.object(run_candidate.subprocess, "run", invoke):
+        options = "--dryrun" if self.fault == "dryrun" else ""
+        with (patch.dict(os.environ, ROBOT_OPTIONS=options),
+              patch.object(run_candidate.subprocess, "run", invoke)):
             run_candidate.run(folder)
 
     @keyword

@@ -64,6 +64,33 @@ Rook Runs First And Only The Upgrade Can Be Skipped
     When Simulate Cluster Sequence
     Then The Outcomes Should Be    PASS    PASS    SKIP    ${True}
 
+A Dry Run Cannot Start Live Qualification
+    Given A New Candidate Runner    dryrun
+    When Run Keyword And Expect Error    *ROBOT_OPTIONS*    Simulate Cluster Sequence    stable
+    Then The Outcomes Should Be    NOT RUN    NOT RUN    NOT RUN    ${False}
+
+Passing Robot Reports Without Live Samples Cannot Qualify Candidate
+    FOR    ${phase}    IN    rook    cephadm    upgrade
+        Given A New Candidate Runner    missing-${phase}
+        When Run Keyword And Expect Error    *samples.jsonl*    Simulate Cluster Sequence    stable
+        Then The Evidence Is Missing For    ${phase}
+    END
+
+A Short Soak Or Evidence For Another Digest Cannot Qualify Candidate
+    FOR    ${fault}    IN    short    other-image
+        Given A New Candidate Runner    ${fault}
+        When Run Keyword And Expect Error    *rook evidence*    Simulate Cluster Sequence
+        Then The Outcomes Should Be    FAIL    NOT RUN    NOT RUN    ${False}
+    END
+
+Both Soaks And A Successful Upgrade Provide Live Evidence
+    Given A New Candidate Runner
+    When Simulate Cluster Sequence    stable
+    Then The Outcomes Should Be    PASS    PASS    PASS    ${True}
+    And Should Be Equal As Integers    ${record}[evidence][rook][samples]    25
+    And Should Be Equal As Integers    ${record}[evidence][cephadm][elapsed]    7200
+    And Should Be Equal As Integers    ${record}[evidence][upgrade][samples]    1
+
 A Failed Rook Teardown Prevents Cephadm From Starting
     Given A New Candidate Runner    rook
     When Run Keyword And Expect Error    *teardown failed*    Simulate Cluster Sequence
@@ -97,11 +124,22 @@ A New Candidate Runner
     VAR    ${folder}    ${dir}    scope=TEST
     A Disposable Cluster    ${folder}    ${fault}
 
-The Outcomes Should Be
-    [Arguments]    ${rook}    ${cephadm}    ${upgrade}    ${passed}
+Read Qualification
     ${raw}=    Get File    ${folder}/qualification.json
     ${report}=    Evaluate    json.loads($raw)    modules=json
+    VAR    ${record}    ${report}    scope=TEST
+
+The Evidence Is Missing For
+    [Arguments]    ${phase}
+    Read Qualification
+    Should Be Equal    ${record}[passed]    ${False}
+    Should Be Equal    ${record}[results][${phase}]    FAIL
+
+The Outcomes Should Be
+    [Arguments]    ${rook}    ${cephadm}    ${upgrade}    ${passed}
+    Read Qualification
     ${phases}=    Observed Phases
-    Should Be Equal    ${phases}    ${{['rook'] if $rook == 'FAIL' else ['rook', 'cephadm', 'upgrade']}}
-    Should Be Equal    ${report}[results]    ${{dict(rook=$rook, cephadm=$cephadm, upgrade=$upgrade)}}
-    Should Be Equal    ${report}[passed]    ${passed}
+    ${expected}=    Create Dictionary    rook=${rook}    cephadm=${cephadm}    upgrade=${upgrade}
+    Should Be Equal    ${phases}    ${{[k for k, v in $expected.items() if v != 'NOT RUN']}}
+    Should Be Equal    ${record}[results]    ${expected}
+    Should Be Equal    ${record}[passed]    ${passed}
