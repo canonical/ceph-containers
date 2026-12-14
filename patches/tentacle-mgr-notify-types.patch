@@ -1,0 +1,11 @@
+Tentacle 20.2.4 on Resolute leaves AttributeError pending when a manager
+module omits its optional list. Supply the empty default inherited by
+such modules. Remove when ceph-mgr carries the loader fix from Ceph #66505.
+https://github.com/ceph/ceph/pull/66505
+
+--- a/usr/share/ceph/mgr/mgr_module.py
++++ b/usr/share/ceph/mgr/mgr_module.py
+@@ -1032,2 +1032,3 @@
+ class MgrModule(ceph_module.BaseMgrModule, MgrModuleLoggingMixin):
++    NOTIFY_TYPES = []
+     MGR_POOL_NAME = ".mgr"

@@ -24,6 +24,19 @@ services:
 parts:
     ceph:
         plugin: nil
+        build-packages: [patch]
+        overlay-script: |
+          set -eu
+          # Recheck Ceph #66505 before carrying this workaround to another build.
+          pkg=$(dpkg-query --admindir="$CRAFT_OVERLAY/var/lib/dpkg" -W -f='${Version}' ceph-mgr)
+          if [ "$pkg" != '20.2.4+ds-0ubuntu1~bpo26.04.1~ppa202609282139' ]; then
+              echo "Reassess the NOTIFY_TYPES workaround for ceph-mgr $pkg" >&2
+              exit 1
+          fi
+          module="$CRAFT_OVERLAY/usr/share/ceph/mgr/mgr_module.py"
+          echo "d896bc972533b28433ad563864e62220ca2cde3aa21945b572120f7fa2425a84  $module" | sha256sum -c -
+          patch --batch --forward --fuzz=0 --no-backup-if-mismatch -p1 -d "$CRAFT_OVERLAY" \
+            < "$CRAFT_PROJECT_DIR/patches/tentacle-mgr-notify-types.patch"
         override-build: |
           # Read the installed overlay package, not the builder's apt candidate.
           pkg=$(dpkg-query --admindir="$CRAFT_OVERLAY/var/lib/dpkg" -W -f='${Version}' ceph-common)
@@ -41,6 +54,7 @@ parts:
             - ceph-mgr-diskprediction-local
             - ceph-mgr-k8sevents
             - ceph-mgr-rook
+            - ceph-exporter
             - ceph-prometheus-alerts
             - ceph-grafana-dashboards
             - ceph-immutable-object-cache

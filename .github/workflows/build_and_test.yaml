@@ -119,16 +119,29 @@ jobs:
           ./test/scripts/cephadm_helper.sh runOnHost cephadm0 install_apt 
           ./test/scripts/cephadm_helper.sh runOnHost cephadm0 configure_insecure_registry
 
-          ./test/scripts/cephadm_helper.sh runOnHost cephadm0 deploy_cephadm localhost:5000/canonical/ceph:latest
-
       - name: Add storage to machine
         run: |
           ./test/scripts/cephadm_helper.sh add_storage_devices
+
+      - name: Bootstrap Cephadm
+        run: |
+          ./test/scripts/cephadm_helper.sh runOnHost cephadm0 deploy_cephadm localhost:5000/canonical/ceph:latest
 
       - name: Deploy osd service 
         run: |
           ./test/scripts/cephadm_helper.sh runOnHost cephadm0 deploy_osd 
           ./test/scripts/cephadm_helper.sh runOnHost cephadm0 wait_num_objs osd 3 
+
+      - name: Verify Ceph exporter and Prometheus scraping
+        run: |
+          ./test/scripts/cephadm_helper.sh runOnHost cephadm0 wait_for_ceph_exporter localhost:5000/canonical/ceph:latest
+
+      - name: Collect Cephadm canary diagnostics
+        if: failure()
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          ./test/scripts/cephadm_helper.sh runOnHost cephadm0 capture_canary_diagnostics localhost:5000/canonical/ceph:latest
 
   RookTest:
     needs: [build-rock, flake8-lint]
