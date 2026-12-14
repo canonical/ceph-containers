@@ -22,6 +22,21 @@ A Changed Source Or Mirror Fails The Image Check
         Then the image check fails
     END
 
+The Archive Checksum And Manifest Digest Identify Different Objects
+    Given the fixture mirrored a local ROCK
+    When Robot checks the recorded images    ${EMPTY}
+    Then the image check passes
+
+An Archive Does Not Qualify When The Mirrored Manifest Changes
+    FOR    ${field}    ${value}    IN
+    ...    archive_digest    ${OTHER}
+    ...    sha256            missing
+        Given the fixture mirrored a local ROCK
+        And Set To Dictionary    ${record}    ${field}    ${value}
+        When Robot checks the recorded images    ${EMPTY}
+        Then the image check fails
+    END
+
 *** Variables ***
 ${DIGEST}    sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 ${OTHER}     sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
@@ -33,11 +48,17 @@ The fixture mirrored the pinned Ceph image
     ...    image=localhost:5000/ceph@${DIGEST}    manifest_digest=${DIGEST}    platform=linux/amd64
     VAR    ${record}    ${record}    scope=TEST
 
+The fixture mirrored a local ROCK
+    ${record}=    Create Dictionary    rock=candidate.rock    archive_digest=${DIGEST}    sha256=${OTHER}[7:]
+    ...    image=localhost:5000/ceph@${DIGEST}    manifest_digest=${DIGEST}    platform=linux/amd64
+    VAR    ${record}    ${record}    scope=TEST
+
 Robot checks the recorded images
+    [Arguments]    ${requested}=${PIN}
     ${json}=    Evaluate    json.dumps($record)    json
     ${file}=    Set Variable    ${OUTPUT DIR}/cephadm-fixture.json
     Create File    ${file}    ${json}
-    ${status}    ${message}=    Run Keyword And Ignore Error    The fixture ran the requested image    ${PIN}    ${file}
+    ${status}    ${message}=    Run Keyword And Ignore Error    The fixture ran the requested image    ${requested}    ${file}
     VAR    ${status}    ${status}    scope=TEST
     VAR    ${message}    ${message}    scope=TEST
 

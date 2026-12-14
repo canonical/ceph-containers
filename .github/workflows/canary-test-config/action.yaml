@@ -11,6 +11,12 @@ inputs:
   kubernetes-version:
     description: Kubernetes release matching the selected Rook release
     default: "v1.35.0"
+  minikube-driver:
+    description: Use Docker to isolate the historical Quincy collector fixture
+    default: "none"
+  collector-admission:
+    description: Enable the built-in Pod mutation API on the disposable Beta cluster
+    default: "false"
 
 runs:
   using: "composite"
@@ -20,12 +26,28 @@ runs:
       with:
         go-version: "1.24"
 
+    - name: Install the release-matched kubectl
+      shell: bash
+      env:
+        KUBERNETES_VERSION: ${{ inputs.kubernetes-version }}
+      run: |
+        bin_dir=$(mktemp -d "$RUNNER_TEMP/kubectl.XXXXXX")
+        url="https://dl.k8s.io/release/$KUBERNETES_VERSION/bin/linux/amd64/kubectl"
+        curl -fsSL --retry 3 --max-time 120 "$url" -o "$bin_dir/kubectl"
+        curl -fsSL --retry 3 --max-time 120 "$url.sha256" -o "$bin_dir/kubectl.sha256"
+        printf '%s  %s\n' "$(cat "$bin_dir/kubectl.sha256")" "$bin_dir/kubectl" | sha256sum --check
+        chmod +x "$bin_dir/kubectl"
+        printf '%s\n' "$bin_dir" >> "$GITHUB_PATH"
+
     - name: setup minikube
       uses: manusa/actions-setup-minikube@v2.16.1
       with:
         minikube version: "v1.38.1"
         kubernetes version: ${{ inputs.kubernetes-version }}
-        start args: --memory 6g --cpus=2 --addons ingress
+        driver: ${{ inputs.minikube-driver }}
+        start args: >-
+          --memory 6g --cpus=2 --addons ingress
+          ${{ inputs.collector-admission == 'true' && '--extra-config=apiserver.feature-gates=MutatingAdmissionPolicy=true --extra-config=apiserver.runtime-config=admissionregistration.k8s.io/v1beta1=true' || '' }}
         github token: ${{ inputs.github-token }}
 
     - name: Download the matching Rook sources

@@ -20,6 +20,16 @@ CONTAINERS = {
     "rook-ceph-osd": "osd",
     "rook-ceph-tools": "rook-ceph-tools",
 }
+OPERATOR = "rook-ceph-operator"
+# These sticky CephX compatibility mutes are set by the Rook fixture.
+FIXTURE_MUTES = {
+    "AUTH_INSECURE_CLIENT_KEY_TYPE",
+    "AUTH_INSECURE_KEYS_ALLOWED",
+    "AUTH_INSECURE_KEYS_CREATABLE",
+    "AUTH_INSECURE_ROTATING_SERVICE_KEY_TYPE",
+}
+RECOVERY_WARNINGS = {"PG_AVAILABILITY", "PG_DEGRADED"}
+CRASH_CHECKS = {"RECENT_CRASH", "RECENT_MGR_MODULE_CRASH", "MGR_MODULE_ERROR"}
 
 
 def release_policy(line):
@@ -63,30 +73,135 @@ def check_image(image, line="tentacle"):
     return checked_image_version(image, line)
 
 
+def _running_container(pod, container):
+    name = pod["metadata"]["name"]
+    spec = {c["name"]: c for c in pod["spec"]["containers"]}[container]
+    statuses = pod["status"].get("containerStatuses", [])
+    status = {c["name"]: c for c in statuses}.get(container, {})
+    if restarts := status.get("restartCount", 0):
+        raise ValueError(f"{name}/{container} restarted {restarts} time(s)")
+    if (pod["metadata"].get("deletionTimestamp") or not status.get("ready")
+            or "running" not in status.get("state", {})):
+        raise ValueError(f"{name}/{container} is not running and ready")
+    return name, spec["image"], status
+
+
+def check_operator_pod(image, pods):
+    if len(pods["items"]) != 1:
+        raise ValueError("expected one Rook operator pod")
+    name, requested, status = _running_container(pods["items"][0], OPERATOR)
+    image_id = status.get("imageID", "")
+    running = status.get("image", "")
+    short_image = image.removeprefix("docker.io/")
+    if (requested != image or not image_id
+            or running.removeprefix("docker.io/") != short_image):
+        raise ValueError(f"{name}/{OPERATOR}: expected {image}, requested "
+                         f"{requested}, running {running} ({image_id})")
+    return {"pod": name, "image": running, "imageID": image_id}
+
+
+def check_collector(image, pods):
+    return _check_single_pod(image, pods, "ceph-crash", "crash collector")
+
+
+def check_exporter(image, pods):
+    return _check_single_pod(image, pods, "ceph-exporter", "exporter")
+
+
+def _check_single_pod(image, pods, container, role):
+    if len(pods["items"]) != 1:
+        raise ValueError(f"expected one Rook {role}")
+    pod = pods["items"][0]
+    name, requested, status = _running_container(pod, container)
+    image_id = status.get("imageID", "")
+    observed = image_id.removeprefix("docker-pullable://")
+    if requested != image or observed != image:
+        raise ValueError(f"{name}: {role} image mismatch")
+    return {"pod": name, "image": requested, "imageID": image_id}
+
+
+def exporter_socket_samples(pod):
+    # Only keep socket gauges. The full metrics response can be very large.
+    script = (
+        "from urllib.request import urlopen\n"
+        "with urlopen('http://127.0.0.1:9926/metrics', timeout=5) as reply:\n"
+        "    for line in reply:\n"
+        "        if line.startswith(b'ceph_daemon_socket_up{'):\n"
+        "            print(line.decode().strip())"
+    )
+    result = kubectl("exec", f"pod/{pod}", "-c", "ceph-exporter", "--",
+                     "python3", "-c", script, timeout=12)
+    sockets = {}
+    for line in result.splitlines():
+        labels, value = line.split("}", 1)
+        match = re.search(r'(?:[{]|,)ceph_daemon="(?:ceph-)?(osd[.]\d+)"'
+                          r'(?:,|$)', labels)
+        if match:
+            osd = match.group(1)
+            if osd in sockets:
+                raise ValueError(f"duplicate exporter sample for {osd}")
+            sockets[osd] = float(value)
+    return sockets
+
+
 def check_pods(image, pods):
     observations = []
     counts = Counter()
     for pod in pods["items"]:
-        name = pod["metadata"]["name"]
         app = pod["metadata"]["labels"]["app"]
         container = CONTAINERS[app]
-        spec = {c["name"]: c for c in pod["spec"]["containers"]}[container]
-        statuses = pod["status"].get("containerStatuses", [])
-        status = {c["name"]: c for c in statuses}.get(container, {})
+        name, requested, status = _running_container(pod, container)
         image_id = status.get("imageID", "")
-        if not status.get("ready") or "running" not in status.get("state", {}):
-            raise ValueError(f"{name}/{container} is not running and ready")
         # cri-dockerd prefixes the pullable reference with its transport.
         observed = image_id.removeprefix("docker-pullable://")
-        if spec["image"] != image or observed != image:
+        if requested != image or observed != image:
             raise ValueError(f"{name}/{container}: expected {image}, "
-                             f"requested {spec['image']}, running {image_id}")
+                             f"requested {requested}, running {image_id}")
         counts[container] += 1
         observations.append({"pod": name, "container": container,
-                             "image": spec["image"], "imageID": image_id})
+                             "image": requested, "imageID": image_id})
     if counts != {"mon": 1, "mgr": 1, "osd": 2, "rook-ceph-tools": 1}:
         raise ValueError(f"incomplete Rook workload: {dict(counts)}")
     return observations
+
+
+def pending_health_checks(health):
+    checks = health["checks"]
+    status = health["status"]
+    mutes = {mute["code"] for mute in health["mutes"]}
+    crashes = CRASH_CHECKS.intersection(checks.keys() | mutes)
+    if crashes:
+        raise ValueError("Ceph daemon or module crash checks: "
+                         + ", ".join(sorted(crashes)))
+    if unexpected_mutes := mutes - FIXTURE_MUTES:
+        raise ValueError("Unexpected Ceph health mutes: "
+                         + ", ".join(sorted(unexpected_mutes)))
+
+    pending = []
+    unexpected = []
+    for code, check in checks.items():
+        if (code in mutes and check.get("muted") is True
+                and check["severity"] == "HEALTH_WARN"):
+            continue
+        if (code in RECOVERY_WARNINGS and check.get("muted") is False
+                and check["severity"] == "HEALTH_WARN"):
+            pending.append(code)
+        else:
+            unexpected.append(code)
+    if unexpected or status != ("HEALTH_WARN" if pending else "HEALTH_OK"):
+        codes = ", ".join(sorted(checks))
+        raise ValueError(f"Unexpected Ceph health {status}: {codes}")
+    return sorted(pending)
+
+
+def ceph_crashes():
+    reports = kubectl_json("exec", "deploy/rook-ceph-tools", "--",
+                           "ceph", "crash", "ls", "-f", "json", timeout=10)
+    if not isinstance(reports, list):
+        raise ValueError("expected a list of Ceph crash reports")
+    return [{"crash_id": report["crash_id"],
+             "entity_name": report.get("entity_name"),
+             "mgr_module": report.get("mgr_module")} for report in reports]
 
 
 def kubectl(*args, timeout=60):
@@ -95,8 +210,8 @@ def kubectl(*args, timeout=60):
     ).decode().strip()
 
 
-def kubectl_json(*args):
-    return json.loads(kubectl(*args))
+def kubectl_json(*args, timeout=60):
+    return json.loads(kubectl(*args, timeout=timeout))
 
 
 def write_json(path, data):

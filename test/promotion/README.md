@@ -1,10 +1,19 @@
 # Release workflow validation
 
-- `quincy.robot` verifies the previous publisher attempt when comparing
-  Quincy Beta with Edge, including an expired historical inventory.
+- `admission.robot` checks that a later skipped rerun cannot hide the
+  successful Tentacle or Squid publication. It rejects ambiguous job history.
+- `quincy.robot` checks partial retries, including jobs that GitHub copies
+  under new IDs. It also checks artifact identity, duplicate receipts
+  and ordering when historical inventory has expired.
 - `cephadm_image.robot` runs the live suite's source and mirror checks on
-  synthetic records, including a changed digest and an incorrect platform.
-
+  synthetic records, including a changed registry or local ROCK manifest
+  and an incorrect platform.
+- `evidence.robot` runs the qualification recorder and gate with simulated
+  client results. It checks the artifact IDs and producing attempts on a
+  partial rerun and rejects missing or invalid report references.
+- `cephadm_health.robot` runs the same final health check as the LXD suite.
+  It covers clock convergence, persistent warnings, unexpected errors,
+  archived reports, unuploaded crash files and missing evidence.
 - `edge.robot` exercises the edge smoke and admission scripts against a real
   loopback registry. It verifies that Docker receives the staged digest and
   failed smoke emits no admission outputs. It also checks the exact aliases

@@ -25,6 +25,40 @@ class SmokeTests(unittest.TestCase):
     def test_large_capacity(self):
         smoke.check_capacity(8, 32 * 1024**3, 60 * 1024**3, True)
 
+    def test_managed_bridge_adds_no_extra_host_commands(self):
+        cluster = smoke.Cluster(None, Path("."))
+        cluster.lxc = mock.Mock(return_value="local\n")
+        cluster.cmd.run = mock.Mock()
+        with mock.patch.dict(smoke.os.environ, CEPH_SMOKE_NETWORK="lxd"):
+            cluster.create_bridge()
+        self.assertIn("ipv4.firewall=true", cluster.lxc.call_args.args)
+        cluster.cmd.run.assert_not_called()
+        self.assertEqual(cluster.cleanup_commands(), [
+            ["lxc", "network", "delete", cluster.network]])
+
+    def test_host_bridge_cleanup_mirrors_the_forwarding_rules(self):
+        cluster = smoke.Cluster(None, Path("."))
+        cluster.lxc = mock.Mock(return_value="local\n")
+        cluster.cmd.run = mock.Mock()
+        with mock.patch.dict(smoke.os.environ, CEPH_SMOKE_NETWORK="host"), \
+                mock.patch.object(smoke.os, "geteuid", return_value=0):
+            cluster.create_bridge()
+        calls = cluster.cmd.run.call_args_list
+        self.assertEqual(len(calls), 2)
+        for call, cleanup in zip(calls, cluster.cleanup_commands()):
+            self.assertEqual(call.args[0][:3], ["iptables", "-I", "FORWARD"])
+            self.assertIn(cluster.network, call.args[0])
+            self.assertEqual(cleanup, ["iptables", "-D", *call.args[0][2:]])
+
+    def test_managed_bridge_rejects_a_remote_before_creation(self):
+        cluster = smoke.Cluster(None, Path("."))
+        cluster.lxc = mock.Mock(return_value="other\n")
+        with mock.patch.dict(smoke.os.environ, CEPH_SMOKE_NETWORK="lxd"):
+            with self.assertRaisesRegex(RuntimeError, "local LXD"):
+                cluster.create_bridge()
+        cluster.lxc.assert_called_once_with("remote", "get-default")
+        self.assertEqual(cluster.cleanup_commands(), [])
+
     def test_insufficient_resources_fail_without_selecting_xlarge(self):
         for args in ((4, 32, 60, True), (8, 16, 60, True),
                      (8, 32, 20, True), (8, 32, 60, False)):
@@ -159,18 +193,23 @@ class SmokeTests(unittest.TestCase):
                         cluster.mirror_candidate(source, "localhost/ceph:edge")
             cluster.cmd.run.assert_not_called()
 
-    def test_archive_mirror_uses_its_registry_digest(self):
+    def test_archive_mirror_preserves_the_inspected_manifest(self):
         digest = "sha256:" + "a" * 64
         source = "oci-archive:candidate.rock"
         mirror = "registry.example:5000/canonical/ceph:candidate"
         with tempfile.TemporaryDirectory() as tmp:
             cluster = smoke.Cluster(Path("candidate.rock"), Path(tmp))
+            cluster.source_metadata = {"archive_digest": digest}
             info = {"Labels": {"ceph": "True"}, "Digest": digest}
             cluster.cmd.run = mock.Mock(side_effect=["", json.dumps(info)])
             self.assertEqual(cluster.mirror_candidate(source, mirror),
                              f"registry.example:5000/canonical/ceph@{digest}")
-            self.assertNotIn("--preserve-digests",
-                             cluster.cmd.run.call_args_list[0].args[0])
+            self.assertIn("--preserve-digests",
+                          cluster.cmd.run.call_args_list[0].args[0])
+            info["Digest"] = "sha256:" + "b" * 64
+            cluster.cmd.run = mock.Mock(side_effect=["", json.dumps(info)])
+            with self.assertRaisesRegex(RuntimeError, "mirror digest"):
+                cluster.mirror_candidate(source, mirror)
 
     def test_local_archive_selects_guest_and_records_file_checksum(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -184,6 +223,7 @@ class SmokeTests(unittest.TestCase):
                 with self.subTest(version=version):
                     cluster = smoke.Cluster(rock, root)
                     info = {"Architecture": "amd64", "Os": "linux",
+                            "Digest": "sha256:" + "a" * 64,
                             "Labels": {"ceph": "True",
                                        "org.opencontainers.image.version":
                                        version}}
@@ -197,6 +237,8 @@ class SmokeTests(unittest.TestCase):
                     checksum = hashlib.sha256(rock.read_bytes()).hexdigest()
                     self.assertEqual(cluster.source_metadata["sha256"],
                                      checksum)
+                    self.assertEqual(cluster.source_metadata["archive_digest"],
+                                     info["Digest"])
 
     def test_published_artifact_selects_guest_from_version_not_tag(self):
         digest = "sha256:" + "a" * 64
@@ -369,6 +411,21 @@ class SmokeTests(unittest.TestCase):
             self.assertEqual(calls, [("config", "set", "global",
                                       "container_image", cluster.image)])
 
+    def test_stray_scan_command_is_specific_to_tentacle_guests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cluster = smoke.Cluster(Path("candidate.rock"), Path(tmp))
+            calls = []
+            cluster.ceph = lambda *args: calls.append(args)
+            for series in ("quincy", "squid"):
+                cluster.series = series
+                cluster.configure_stray_checks()
+            self.assertEqual(calls, [])
+            cluster.series = "tentacle"
+            cluster.configure_stray_checks()
+            self.assertEqual(calls, [(
+                "config", "set", "mgr",
+                "mgr/cephadm/stray_daemon_check_interval", "30")])
+
     def test_failure_report_does_not_include_sensitive_command(self):
         with tempfile.TemporaryDirectory() as tmp:
             commands = smoke.Commands(Path(tmp))
@@ -401,6 +458,90 @@ class SmokeTests(unittest.TestCase):
             self.assertTrue(should_retain("FAIL", retain_on_failure=True))
             self.assertFalse(should_retain("FAIL", retain_on_failure=False))
             self.assertFalse(should_retain("PASS", retain_on_failure=True))
+
+    def test_crash_summary_excludes_raw_trace_and_secrets(self):
+        report = {
+            "mgr_module": "nfs",
+            "mgr_module_caller": "ActivePyModule::dispatch_remote probe",
+            "mgr_python_exception": "ValueError",
+            "process_name": "value=secret",
+            "backtrace": [
+                '  File "/root/secret/module.py", line 12, in probe\n'
+                '    send("secret")',
+                "ValueError: secret",
+            ],
+            "log": "secret",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            cluster = smoke.Cluster(None, Path(tmp))
+            with mock.patch.object(cluster, "ceph",
+                                   return_value=json.dumps([report])) as ceph:
+                summary, = cluster.crash_reports()
+            ceph.assert_called_once_with("crash", "ls", "--format=json",
+                                         timeout=30, sensitive=True)
+            self.assertEqual(summary["frames"], [("module.py", "12", "probe")])
+            for key in ("mgr_module", "mgr_module_caller",
+                        "mgr_python_exception"):
+                self.assertEqual(summary[key], report[key])
+            self.assertNotIn("secret", json.dumps(summary))
+            with mock.patch.object(cluster, "ceph", return_value="{}"):
+                with self.assertRaises(ValueError):
+                    cluster.crash_reports()
+
+    def test_manager_journal_distinguishes_clean_and_unavailable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cluster = smoke.Cluster(None, Path(tmp))
+            cluster.node = mock.Mock(return_value="manager started\n")
+            self.assertEqual(cluster.manager_diagnostics(),
+                             {"frames": [], "exceptions": [], "calls": []})
+            self.assertNotIn("--grep", cluster.node.call_args.args)
+            self.assertTrue(cluster.node.call_args.kwargs["sensitive"])
+            cluster.node.return_value = ""
+            with self.assertRaises(RuntimeError):
+                cluster.manager_diagnostics()
+            cluster.node.return_value = (
+                '  File "/private/module.py", line 7, in start\n'
+                'AttributeError: private data\n'
+                'Exception calling notify on balancer\n')
+            self.assertEqual(cluster.manager_diagnostics(), {
+                "frames": [("module.py", "7", "start")],
+                "exceptions": ["AttributeError"],
+                "calls": [("notify", "balancer")],
+            })
+
+    def test_health_sample_combines_cluster_and_each_guest_spool(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cluster = smoke.Cluster(None, Path(tmp))
+            health = {"status": "HEALTH_WARN",
+                      "checks": {"RECENT_CRASH": {"detail": "private"}}}
+            cluster.ceph = mock.Mock(side_effect=[
+                json.dumps(health), '[{"crash_id": "abc", "archived": true}]'])
+            cluster.node = mock.Mock(side_effect=["", "path/to/meta", ""])
+            sample = cluster.health_sample()
+            self.assertEqual(sample["crash_hosts"], [cluster.nodes[1]])
+            self.assertEqual(sample["crashes"], 1)
+            self.assertEqual(sample["checks"], ["RECENT_CRASH"])
+            path = Path(tmp) / "ceph-health-samples.jsonl"
+            self.assertEqual(json.loads(path.read_text()), sample)
+            self.assertNotIn("private", path.read_text())
+
+    def test_fixture_time_source_only_serves_the_other_guests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cluster = smoke.Cluster(None, Path(tmp))
+            cluster.ips = dict(zip(cluster.nodes, ["10.0.0.1", "10.0.0.2",
+                                                   "10.0.0.3"]))
+            cluster.put = mock.Mock()
+            cluster.node = mock.Mock()
+            cluster.sync_clocks()
+            seed, *peers = cluster.put.call_args_list
+            self.assertEqual(seed.args[2].splitlines(), [
+                "local stratum 10", "bindaddress 10.0.0.1",
+                "allow 10.0.0.2", "allow 10.0.0.3"])
+            for peer in peers:
+                self.assertIn("server 10.0.0.1 iburst", peer.args[2])
+            self.assertEqual(
+                [c.args[0] for c in cluster.node.call_args_list
+                 if c.args[1] == "chronyc"], cluster.nodes[1:])
 
     def test_diagnostics_dont_export_service_specs_or_other_instances(self):
         with tempfile.TemporaryDirectory() as tmp:

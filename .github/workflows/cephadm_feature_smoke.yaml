@@ -9,6 +9,16 @@ on:
         required: true
         type: string
   workflow_call:
+    outputs:
+      digest:
+        description: Manifest verified in the Cephadm fixture registry
+        value: ${{ jobs.CephadmFeatureSmoke.outputs.digest }}
+      artifact_id:
+        description: Uploaded diagnostics for this smoke job
+        value: ${{ jobs.CephadmFeatureSmoke.outputs.artifact_id }}
+      attempt:
+        description: Attempt that produced the diagnostics
+        value: ${{ jobs.CephadmFeatureSmoke.outputs.attempt }}
     inputs:
       image:
         required: true
@@ -23,6 +33,10 @@ defaults:
 
 jobs:
   CephadmFeatureSmoke:
+    outputs:
+      digest: ${{ steps.identity.outputs.digest }}
+      artifact_id: ${{ steps.diagnostics.outputs.artifact-id }}
+      attempt: ${{ github.run_attempt }}
     runs-on: self-hosted-linux-amd64-noble-large
     timeout-minutes: 90
     steps:
@@ -47,12 +61,21 @@ jobs:
           CEPH_IMAGE: ${{ inputs.image }}
           CEPH_LOG_DIR: ${{ runner.temp }}/cephadm-feature-logs
         run: uvx --with tox-uv tox -e cephadm-smoke
-      - name: Require the completed Robot report
-        run: test -s "$RUNNER_TEMP/cephadm-feature-logs/output.xml"
+      - name: Require the Robot report and final health evidence
+        run: |
+          cd "$RUNNER_TEMP/cephadm-feature-logs"
+          test -s output.xml
+          test -s ceph-health-samples.jsonl
+      - name: Return the mirrored manifest from the Robot report
+        id: identity
+        run: |
+          jq -er '.manifest_digest | select(test("^sha256:[0-9a-f]{64}\\z")) | "digest=\(.)"' \
+            "$RUNNER_TEMP/cephadm-feature-logs/candidate.json" >> "$GITHUB_OUTPUT"
       - name: Upload feature diagnostics
+        id: diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: cephadm-feature-smoke-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/cephadm-feature-logs
-          if-no-files-found: warn
+          if-no-files-found: error

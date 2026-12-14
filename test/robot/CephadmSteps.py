@@ -1,7 +1,6 @@
 """Step implementations for the native Robot multi-node Cephadm suite."""
 from contextlib import ExitStack
 import json
-import os
 from pathlib import Path
 import re
 import secrets
@@ -35,9 +34,6 @@ class CephadmSteps:
             raise ValueError("ROCK must name a local OCI archive")
         if image:
             image_reference(image)
-        if os.geteuid() != 0:
-            raise RuntimeError(
-                "The live fixture needs sudo on a disposable LXD host")
         self.cluster = Cluster(archive, Path(output), image=image or None,
                                progress=logger.console)
         self.cluster.provision()
@@ -83,6 +79,10 @@ class CephadmSteps:
         hosts = c.ceph_json("orch", "host", "ls")
         if {host["hostname"] for host in hosts} != set(c.nodes):
             raise RuntimeError("Not all three hosts are enrolled")
+
+    @keyword("Read Cephadm Health Sample")
+    def read_health_sample(self):
+        return self.cluster.health_sample()
 
     @keyword("all core daemons have started on the candidate image")
     def core_daemons(self):

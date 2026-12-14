@@ -2,6 +2,16 @@ name: Rook pinned image smoke
 
 on:
   workflow_call:
+    outputs:
+      digest:
+        description: Manifest observed by the kubelet after RADOS I/O
+        value: ${{ jobs.smoke.outputs.digest }}
+      artifact_id:
+        description: Uploaded diagnostics for this smoke job
+        value: ${{ jobs.smoke.outputs.artifact_id }}
+      attempt:
+        description: Attempt that produced the diagnostics
+        value: ${{ jobs.smoke.outputs.attempt }}
     inputs:
       line:
         description: Approved Ceph release line
@@ -21,6 +31,10 @@ defaults:
 
 jobs:
   smoke:
+    outputs:
+      digest: ${{ steps.identity.outputs.digest }}
+      artifact_id: ${{ steps.diagnostics.outputs.artifact-id }}
+      attempt: ${{ github.run_attempt }}
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     env:
@@ -43,13 +57,13 @@ jobs:
             --outputdir "$evidence/preflight" test/robot/rook_smoke.robot
           jq -r '"ROOK_VERSION=\(.rook)\nKUBERNETES_VERSION=\(.kubernetes)"' "$evidence/preflight.json" >> "$GITHUB_ENV"
 
-      - uses: ./.github/workflows/canary-test-config
-        with:
-          github-token: ${{ github.token }}
-          rook-version: ${{ env.ROOK_VERSION }}
-          kubernetes-version: ${{ env.KUBERNETES_VERSION }}
-      - name: Deploy a single-node cluster with two disposable OSDs
+      - name: Prepare two disposable devices before Minikube starts
         run: |
+          # The Docker node needs to see all block devices at creation.
+          if [[ "$LINE" == quincy ]]; then
+            sudo modprobe nbd
+            sudo modprobe rbd
+          fi
           devices=()
           for i in 1 2; do
             disk="$RUNNER_TEMP/rook-osd-$i.img"
@@ -57,10 +71,32 @@ jobs:
             device=$(sudo losetup --find --show "$disk")
             devices+=("$device")
           done
+          printf 'ROOK_CEPH_DEVICES=%s,%s\n' "${devices[0]}" "${devices[1]}" >> "$GITHUB_ENV"
+      - uses: ./.github/workflows/canary-test-config
+        with:
+          github-token: ${{ github.token }}
+          rook-version: ${{ env.ROOK_VERSION }}
+          kubernetes-version: ${{ env.KUBERNETES_VERSION }}
+          minikube-driver: ${{ inputs.line == 'quincy' && 'docker' || 'none' }}
+          collector-admission: ${{ env.KUBERNETES_VERSION == 'v1.35.0' && 'true' || 'false' }}
+      - name: Record the Kubernetes client and server versions
+        run: |
+          kubectl --request-timeout=10s version -o json > "$RUNNER_TEMP/rook-smoke/kubernetes-versions.json"
+      - name: Deploy a single-node cluster with two disposable OSDs
+        run: |
           export ALLOW_LOOP_DEVICES=true
-          export ROOK_CEPH_DEVICES="${devices[0]},${devices[1]}"
           examples=rook/deploy/examples
           if [[ "$LINE" == quincy ]]; then
+            i=0
+            for device in "${ROOK_CEPH_DEVICES%,*}" "${ROOK_CEPH_DEVICES#*,}"; do
+              i=$((i+1))
+              test -b "$device"
+              test "$(sudo losetup -n -O BACK-FILE "$device")" = "$RUNNER_TEMP/rook-osd-$i.img"
+              test "$(lsblk -dn -b -o SIZE "$device")" = 6442450944
+              test -z "$(lsblk -dn -o FSTYPE,MOUNTPOINT "$device" | tr -d '[:space:]')"
+              docker exec minikube test -b "$device"
+              test "$(stat -c '%t:%T' "$device")" = "$(docker exec minikube stat -c '%t:%T' "$device")"
+            done
             (cd rook && tests/scripts/github-action-helper.sh create_cluster_prerequisites)
             kubectl wait --for=condition=Established crd/cephclusters.ceph.rook.io crd/cephblockpools.ceph.rook.io --timeout=1m
           else
@@ -71,9 +107,20 @@ jobs:
             kubectl wait --for=condition=Established crd/drivers.csi.ceph.io crd/operatorconfigs.csi.ceph.io --timeout=1m
           fi
           sed -i -e 's/useAllDevices: true/useAllDevices: false/' \
+                 -e '/^  crashCollector:$/,+1s/^    disable: true$/    disable: false/' \
                  -e 's/allowUnsupported: true/allowUnsupported: false/' "$examples/cluster-test.yaml"
+          if [[ "$LINE" == squid ]]; then
+            # Noble's Squid packages do not supply ceph-exporter.
+            sed -i '/^  monitoring:$/a\    metricsDisabled: true' "$examples/cluster-test.yaml"
+          fi
+          # Install before Rook starts. Do not modify managed Deployments.
+          test/robot/setup-rook-collector "$RUNNER_TEMP/rook-smoke"
           scripts/deploy-helper.sh deploy_operator_with_custom_image "$examples/operator.yaml" "docker.io/rook/ceph:$ROOK_VERSION"
           scripts/deploy-helper.sh deploy_cluster_with_custom_image "$examples/cluster-test.yaml" "$CEPH_IMAGE"
+          kubectl -n rook-ceph get cephcluster/my-cluster -o json |
+            jq -e --arg disks "$ROOK_CEPH_DEVICES" '
+              .spec.storage | .useAllDevices != true and
+              ([.devices[].name] | sort) == ($disks | split(",") | sort)'
           scripts/deploy-helper.sh deploy_operator_with_custom_image "$examples/toolbox.yaml" "$CEPH_IMAGE"
           kubectl create -f "$examples/pool-test.yaml"
 
@@ -90,6 +137,13 @@ jobs:
             --variable "LINE:$LINE" --variable "IMAGE:$CEPH_IMAGE" --variable "EVIDENCE:$evidence" \
             --outputdir "$evidence/live" test/robot/rook_smoke.robot
 
+      - name: Return the running manifest from the Robot report
+        id: identity
+        run: |
+          jq -er 'select(length == 5) | map(.imageID | split("@") | last) | unique | select(length == 1) |
+            .[0] | select(test("^sha256:[0-9a-f]{64}\\z")) | "digest=\(.)"' \
+            "$RUNNER_TEMP/rook-smoke/running-images-after-io.json" >> "$GITHUB_OUTPUT"
+
       - name: Record Rook smoke outcome
         if: always()
         env:
@@ -103,6 +157,7 @@ jobs:
             kubectl --request-timeout=10s -n rook-ceph get pods -o wide > "$evidence/pods.txt" || true
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        id: diagnostics
         if: always()
         with:
           name: rook-image-smoke-${{ github.run_id }}-${{ github.run_attempt }}

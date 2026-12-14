@@ -97,15 +97,28 @@ The release branch supplies the Edge image and inventory receipt.
 | --- | --- | --- | --- | --- | --- |
 | tentacle | `main` | 20.2.1+ in 20.2 | Ubuntu 26.04 | v1.20.11 | v1.35.0 |
 | squid | `stable/squid` | 19.2.3 | Ubuntu 24.04 | v1.19.11 | v1.35.0 |
-| quincy | `stable/quincy` | 17.2.x | Ubuntu 22.04 | v1.12.8 | v1.28.15 |
+| quincy | `stable/quincy` | 17.2.x | Ubuntu 22.04 | v1.12.8 | v1.35.0 |
 
-The Quincy pair exercises historical compatibility. Upstream maintenance
-has ended for this pairing. Its publisher uses a single Edge alias and an
-attempt-specific receipt. The resolver compares the release inventory with
-the original attempt's artifact and package version. Missing or expired
-evidence for the selected Edge image fails qualification. When comparing
-against an existing Quincy Beta, the resolver verifies the earlier publisher
-attempt and all its required jobs even if its inventory artifact has expired.
+Quincy uses an experimental test cluster outside the
+[Rook support matrix](https://rook.io/docs/rook/latest-release/Getting-Started/maintenance-and-support/).
+Rook 1.12 lists Kubernetes through 1.28. The disposable test uses 1.35
+to exercise the same built-in collector admission policy on all three
+lines. A pass shows compatibility with this fixture only. It does not
+establish upstream support for a production deployment.
+
+The Quincy publisher uses a single Edge alias and an
+attempt-specific receipt. For a partial rerun, the receipt still identifies
+the attempt that created the draft. The resolver checks the build, admission
+and publication jobs across attempts of the same run. The build artifact ID,
+digest, package version and release assets must match. A later authenticated
+receipt for the same digest may supply a missing or expired inventory. The
+earliest admission time still determines ordering. A previous Quincy Beta
+requires authenticated job history even if its inventory has expired.
+
+Tentacle and Squid receipts identify a workflow run. The resolver matches
+the release time to exactly one successful publication step in that run.
+A later retry that skips publication cannot hide the original success.
+
 The Jammy iSCSI guest installs the generic
 HWE kernel and restarts if its KVM kernel lacks `target_core_user`.
 
@@ -128,7 +141,7 @@ gh run watch "$run_id" --repo "$repo" --exit-status
 attempt=$(gh run view "$run_id" --repo "$repo" --json attempt --jq .attempt)
 gh run download "$run_id" --repo "$repo" \
     --name "$line-beta-qualification-$run_id-$attempt" --dir "qualification-$run_id-$attempt"
-jq '{subject,results,run}' "qualification-$run_id-$attempt/qualification.json"
+jq '{subject,results,reports,run}' "qualification-$run_id-$attempt/qualification.json"
 ```
 
 `qualification.json` names the exact manifest, edge revision, source commit,
@@ -137,6 +150,27 @@ edge run and rehearsal attempt. All three results (`resolve`, `cephadm` and
 `rook-image-smoke-*` with the Rook result, kubelet image IDs and Ceph daemon
 versions. Artifacts follow the repository's Actions retention settings. A new
 dispatch samples edge again.
+
+Each of `reports.cephadm` and `reports.rook` records the immutable
+artifact ID, producing attempt and observed digest. Cephadm returns the
+mirror digest from `candidate.json`. Rook returns the digest from the
+kubelet image IDs in `running-images-after-io.json`. Both digests must
+match `subject.digest` and the pinned image. The report IDs must be
+distinct. Attempts may differ on a partial rerun. A missing upload is
+recorded as `null`. Download a report by ID and open it locally.
+
+```sh
+record="qualification-$run_id-$attempt/qualification.json"
+id=$(jq -er '.reports.cephadm.artifact_id' "$record")
+gh api "repos/canonical/ceph-containers/actions/artifacts/$id/zip" > "cephadm-$id.zip"
+```
+
+Inspect `ceph-health-samples.jsonl` in the Cephadm archive. The final
+sample must show `HEALTH_OK`, no checks, zero crashes and no hosts with
+local crash dumps. For a failure, match the check IDs to
+`ceph-health.json` and inspect the sanitized `ceph-crashes.json` and
+`ceph-manager-startup.json`. The [Cephadm guide](../test/README.md#final-health-check)
+lists the warnings that can clear during convergence.
 
 The Tentacle Rook smoke uses v1.20.11 with the canary's Kubernetes v1.35.0 on an amd64
 Jammy runner. The Rook 1.20 series supports Kubernetes v1.31–v1.37 and Tentacle
@@ -148,7 +182,11 @@ The smoke checks the single image manifest, OS, architecture and version label
 before setup. On a disposable single-node cluster it checks the monitor,
 manager, both OSDs and toolbox against the requested pull digest, checks the
 reported Ceph version and OSD membership, and writes and reads back a RADOS
-object through the toolbox.
+object through the toolbox. Check `kubernetes-versions.json` for the matched
+client and server. The [Rook suite](../test/robot/rook_smoke.md) records
+operator availability and version, Ceph health, crash reports, daemon
+versions and running images before and after I/O. It rejects unexpected
+warnings and mutes, recorded crashes and container restarts.
 
 ## Later expansion (not enabled here)
 

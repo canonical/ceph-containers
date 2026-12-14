@@ -1,0 +1,78 @@
+{
+  "apiVersion": "v1",
+  "kind": "Pod",
+  "metadata": {
+    "namespace": "rook-ceph",
+    "generateName": "rook-ceph-crashcollector-poc-6b745b6cc9-",
+    "labels": {
+      "app": "rook-ceph-crashcollector",
+      "rook_cluster": "rook-ceph",
+      "pod-template-hash": "6b745b6cc9"
+    },
+    "ownerReferences": [
+      {
+        "apiVersion": "apps/v1",
+        "kind": "ReplicaSet",
+        "name": "rook-ceph-crashcollector-poc-6b745b6cc9",
+        "uid": "ae655010-cf7d-4748-a993-fc4ac637cc62",
+        "controller": true
+      }
+    ]
+  },
+  "spec": {
+    "automountServiceAccountToken": false,
+    "nodeSelector": {"kubernetes.io/hostname": "poc-node"},
+    "initContainers": [
+      {
+        "name": "make-container-crash-dir",
+        "image": "__CEPH_IMAGE__",
+        "command": ["mkdir", "-p"],
+        "args": ["/var/lib/ceph/crash/posted"],
+        "securityContext": {
+          "privileged": false,
+          "capabilities": {"drop": ["NET_RAW"]}
+        },
+        "volumeMounts": [
+          {"name": "rook-ceph-crash", "mountPath": "/var/lib/ceph/crash"}
+        ]
+      },
+      {
+        "name": "chown-container-data-dir",
+        "image": "__CEPH_IMAGE__",
+        "command": ["chown"],
+        "args": ["--verbose", "--recursive", "ceph:ceph", "/var/lib/ceph/crash"],
+        "securityContext": {
+          "privileged": false,
+          "capabilities": {"drop": ["NET_RAW"]}
+        },
+        "volumeMounts": [
+          {"name": "rook-ceph-crash", "mountPath": "/var/lib/ceph/crash"}
+        ]
+      }
+    ],
+    "containers": [
+      {
+        "name": "ceph-crash",
+        "image": "__CEPH_IMAGE__",
+        "command": ["ceph-crash"],
+        "env": [
+          {"name": "CEPH_ARGS", "value": "-k /etc/ceph/crash-collector-keyring-store/keyring"}
+        ],
+        "securityContext": {
+          "runAsUser": 167,
+          "runAsGroup": 167,
+          "privileged": false,
+          "capabilities": {"drop": ["NET_RAW"]}
+        },
+        "volumeMounts": [
+          {"name": "rook-ceph-crash", "mountPath": "/var/lib/ceph/crash"},
+          {"name": "crash-keyring", "mountPath": "/etc/ceph/crash-collector-keyring-store", "readOnly": true}
+        ]
+      }
+    ],
+    "volumes": [
+      {"name": "rook-ceph-crash", "hostPath": {"path": "/var/lib/rook/rook-ceph/crash"}},
+      {"name": "crash-keyring", "secret": {"secretName": "rook-ceph-crash-collector-keyring"}}
+    ]
+  }
+}
