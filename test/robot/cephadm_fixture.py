@@ -17,6 +17,13 @@ import uuid
 GIB = 1024**3
 HEARTBEAT_SECONDS = 30
 WORK = "/root/ceph-feature-smoke"
+BETA_RELEASES = {"quincy": ("17.2.", "ubuntu:22.04"),
+                 "squid": ("19.2.", "ubuntu:24.04"),
+                 "tentacle": ("20.2.", "ubuntu:26.04")}
+IMAGE_MANIFESTS = {"application/vnd.oci.image.manifest.v1+json",
+                   "application/vnd.docker.distribution.manifest.v2+json"}
+TRANSIENT_HEALTH = {"MON_CLOCK_SKEW", "PG_AVAILABILITY", "PG_DEGRADED",
+                    "CEPHADM_STRAY_DAEMON"}
 
 
 def check_capacity(cpus, memory, disk, kvm):
@@ -87,6 +94,27 @@ def osds_ready(status, count):
     osds = status.get("osdmap", {})
     return all(osds.get(key) == count for key in
                ("num_osds", "num_up_osds", "num_in_osds"))
+
+
+def beta_core_ready(rows, hosts, image):
+    for kind, count in (("mon", 3), ("mgr", 2), ("osd", 3)):
+        placement = [row.get("hostname") for row in rows
+                     if row.get("daemon_type") == kind]
+        if len(placement) != count or len(set(placement)) != count:
+            return False
+    return (all(row.get("hostname") in hosts for row in rows)
+            and daemons_ready(rows, len(rows), image))
+
+
+def beta_health_ready(sample):
+    if sample["crashes"] or sample["crash_hosts"]:
+        raise ValueError(f"Cephadm recorded crashes: {sample}")
+    if sample["status"] == "HEALTH_OK" and not sample["checks"]:
+        return True
+    if (sample["status"] == "HEALTH_WARN" and sample["checks"]
+            and set(sample["checks"]) <= TRANSIENT_HEALTH):
+        return False
+    raise ValueError(f"Unexpected Cephadm health: {sample}")
 
 
 def wait_for(label, probe, timeout=360, interval=5):
@@ -168,9 +196,12 @@ class Commands:
 
 
 class Cluster:
-    def __init__(self, rock, output, image=None, progress=None):
+    def __init__(self, rock, output, image=None, progress=None, *,
+                 beta_line=""):
         self.rock = rock
         self.requested_image = image
+        self.beta_line = beta_line
+        self.guest_image = "ubuntu:26.04"
         self.source_metadata = {}
         self.output = output
         self.cmd = Commands(output, progress=progress)
@@ -229,6 +260,17 @@ class Cluster:
             "orch", "ps", "--service_name", name, "--refresh"))
 
     def resolve_source(self):
+        if self.beta_line:
+            if self.beta_line not in BETA_RELEASES:
+                raise ValueError(f"Unsupported Beta release: {self.beta_line}")
+            image = image_reference(self.requested_image)
+            name, at, _ = image.partition("@")
+            if not at or ":" in name.rsplit("/", 1)[-1]:
+                raise ValueError("Beta requires a pinned manifest reference")
+            manifest = json.loads(self.cmd.run([
+                "rockcraft.skopeo", "inspect", "--raw", f"docker://{image}"]))
+            if manifest.get("mediaType") not in IMAGE_MANIFESTS:
+                raise ValueError("Beta requires a single image manifest")
         if self.requested_image:
             image_reference(self.requested_image)
             info = json.loads(self.cmd.run([
@@ -237,12 +279,24 @@ class Cluster:
             if (info.get("Architecture") != "amd64"
                     or info.get("Os") != "linux"):
                 raise RuntimeError("Expected a linux/amd64 candidate image")
-            if (info.get("Labels") or {}).get("ceph") != "True":
+            labels = info.get("Labels") or {}
+            if labels.get("ceph") != "True":
                 raise RuntimeError("Candidate lacks cephadm's ceph=True label")
             pinned = pinned_reference(self.requested_image, info["Digest"])
             self.source_metadata = {"requested_image": self.requested_image,
                                     "source_image": pinned,
                                     "platform": "linux/amd64"}
+            if self.beta_line:
+                prefix, self.guest_image = BETA_RELEASES[self.beta_line]
+                version = labels.get("org.opencontainers.image.version") or ""
+                if not re.fullmatch(re.escape(prefix) + r"[0-9]+", version):
+                    raise ValueError(
+                        f"{self.beta_line} image has version {version!r}")
+                if info["Digest"] != pinned.rpartition("@")[2]:
+                    raise ValueError("Registry returned a different digest")
+                self.source_metadata.update(series=self.beta_line,
+                                            version=version,
+                                            guest_image=self.guest_image)
             return f"docker://{pinned}"
         digest = hashlib.sha256()
         with self.rock.open("rb") as stream:
@@ -285,6 +339,9 @@ class Cluster:
         # Resolve before creating VMs, and never re-read a mutable source tag.
         with self.cmd.activity("Resolving the candidate image"):
             source = self.resolve_source()
+        if self.beta_line:
+            if self.lxc("remote", "get-default").strip() != "local":
+                raise RuntimeError("Select the local LXD server for Beta")
         (self.output / "candidate.json").write_text(
             json.dumps(self.source_metadata, indent=2))
         self.lxc("network", "create", self.network, "ipv4.address=auto",
@@ -297,7 +354,7 @@ class Cluster:
             self.cmd.run(["iptables", "-I", "FORWARD", *rule])
             self.rules.append(rule)
         for index, name in enumerate(self.nodes):
-            self.lxc("init", "--vm", "ubuntu:26.04", name,
+            self.lxc("init", "--vm", self.guest_image, name,
                      "--network", self.network, "--storage", "default",
                      "-c", "limits.cpu=2", "-c", "limits.memory=6GiB",
                      "-d", "root,size=15GiB", timeout=600,
@@ -327,6 +384,8 @@ systemctl enable --now docker ssh chrony
 install -d -m 700 /root/.ssh /root/ceph-feature-smoke
 """, timeout=900, label=f"Installing Ceph and runtime packages on {name}")
         seed = self.nodes[0]
+        if self.beta_line:
+            self.sync_clocks()
         registry = f"{self.ips[seed]}:5000"
         for name in self.nodes:
             self.put(name, "/etc/docker/daemon.json",
@@ -348,6 +407,9 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
                   "--skip-monitoring-stack", timeout=900,
                   label="Bootstrapping Cephadm")
         self.pin_image()
+        if self.beta_line == "tentacle":
+            self.ceph("config", "set", "mgr",
+                      "mgr/cephadm/stray_daemon_check_interval", "30")
         # Keep this three-OSD fixture's tiny pools from growing between
         # scenarios. Set the default for service-created pools before turning
         # off autoscaling; leave the monitor's PG safety limit unchanged.
@@ -359,6 +421,12 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
                       "cat >> /root/.ssh/authorized_keys; "
                       "chmod 600 /root/.ssh/authorized_keys", input=public_key)
             self.ceph("orch", "host", "add", name, self.ips[name])
+        if self.beta_line:
+            # A registered host may still need a Cephadm refresh to schedule.
+            with self.cmd.activity("Waiting for the Cephadm host refresh"):
+                wait_for("running crash daemons on all fixture hosts",
+                         self.crash_daemons_ready,
+                         timeout=720 if self.beta_line == "quincy" else 360)
         self.ceph("orch", "apply", "mon", "--placement",
                   "3 " + " ".join(self.nodes))
         self.ceph("orch", "apply", "mgr", "--placement",
@@ -378,6 +446,61 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
                 "orch", "ps", "--daemon_type", "osd", "--refresh"),
                 3, self.image))
         self.put(seed, f"{WORK}/payload", "ceph-container-feature-smoke\n")
+
+    def sync_clocks(self):
+        # Synchronize over the private bridge without weakening skew checks.
+        seed, *peers = self.nodes
+        address = self.ips[seed]
+        config = f"local stratum 10\nbindaddress {address}\n"
+        config += "".join(f"allow {self.ips[peer]}\n" for peer in peers)
+        self.put(seed, "/etc/chrony/chrony.conf", config)
+        self.node(seed, "systemctl", "restart", "chrony")
+        for peer in peers:
+            self.put(peer, "/etc/chrony/chrony.conf",
+                     f"server {address} iburst minpoll 1 maxpoll 3\n"
+                     "makestep 0.01 5\n")
+            self.node(peer, "systemctl", "restart", "chrony")
+        for peer in peers:
+            self.node(peer, "chronyc", "waitsync", "45", "0.01", "0", "2",
+                      timeout=100, label=f"Synchronizing {peer} to {seed}")
+
+    def crash_daemons_ready(self):
+        rows = self.ceph_json("orch", "ps", "--daemon_type", "crash",
+                              "--refresh")
+        return ({row.get("hostname") for row in rows} == set(self.nodes)
+                and daemons_ready(rows, len(self.nodes), self.image))
+
+    def beta_cluster_digest(self):
+        rows = self.ceph_json("orch", "ps", "--refresh")
+        if not beta_core_ready(rows, self.nodes, self.image):
+            return None
+        monitors = {row["daemon_id"] for row in rows
+                    if row["daemon_type"] == "mon"}
+        quorum = self.ceph_json("quorum_status")["quorum_names"]
+        if len(monitors) != 3 or len(quorum) != 3 or set(quorum) != monitors:
+            return None
+        if not osds_ready(self.ceph_json("status"), len(self.nodes)):
+            return None
+        return self.image.rpartition("@")[2]
+
+    def health_sample(self):
+        health = json.loads(self.ceph("health", "detail", "--format=json",
+                                      timeout=30))
+        # Include archived reports, and keep full crash metadata out of logs.
+        reports = json.loads(self.ceph("crash", "ls", "--format=json",
+                                       timeout=30, sensitive=True))
+        if (not isinstance(health.get("checks"), dict)
+                or not isinstance(reports, list)):
+            raise ValueError("Unexpected Ceph health or crash report format")
+        crash_hosts = [name for name in self.nodes if self.node(
+            name, "find", "/var/lib/ceph", "-type", "f", "-path",
+            "*/crash/*", "-print", "-quit", timeout=15, sensitive=True)]
+        sample = {"timestamp": time.time(), "status": health["status"],
+                  "checks": sorted(health["checks"]), "crashes": len(reports),
+                  "crash_hosts": crash_hosts}
+        with (self.output / "ceph-health-samples.jsonl").open("a") as log:
+            log.write(json.dumps(sample) + "\n")
+        return sample
 
     def pool(self, name):
         self.ceph("osd", "pool", "create", name, "8")

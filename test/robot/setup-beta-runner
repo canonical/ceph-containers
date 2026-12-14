@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Only for a disposable CI host. Local users install these tools once.
+set -euo pipefail
+if [[ $1 == cephadm ]]; then
+    sudo snap install lxd --channel=5.21/stable
+    sudo snap install rockcraft --classic
+    sudo lxc storage show default || sudo lxd init --auto --storage-backend=dir
+    exit
+fi
+[[ $1 == rook ]]
+sudo apt-get update -qq
+sudo apt-get install -y --no-install-recommends libvirt-daemon-system libvirt-clients \
+    qemu-system-x86 qemu-utils dnsmasq-base jq
+sudo systemctl start libvirtd
+# libvirt can auto-start this network during package installation.
+sudo virsh -c qemu:///system net-start default 2>/dev/null ||
+    sudo virsh -c qemu:///system net-list --name | grep -Fx default
+sudo usermod -aG libvirt,kvm "$USER"
+
+bin=$(mktemp -d "$RUNNER_TEMP/bin.XXXXXX")
+cd "$bin"
+curl -fsSL --retry 3 https://storage.googleapis.com/minikube/releases/v1.38.1/minikube-linux-amd64 -o minikube
+curl -fsSL --retry 3 https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl -o kubectl
+echo '099477eaf248bcb5bcea8ce78a2898e93ac01461c35189da1848c3de82ecd22e  minikube' | sha256sum -c -
+echo 'a2e984a18a0c063279d692533031c1eff93a262afcc0afdc517375432d060989  kubectl' | sha256sum -c -
+chmod +x kubectl minikube
+echo "$bin" >> "$GITHUB_PATH"

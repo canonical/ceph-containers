@@ -12,8 +12,8 @@ from xml.etree import ElementTree
 from robot.api import logger
 from robot.api.deco import keyword, library
 
-from cephadm_fixture import (Cluster, daemons_ready, image_reference,
-                             osds_ready, wait_for, WORK)
+from cephadm_fixture import (Cluster, beta_health_ready, daemons_ready,
+                             image_reference, osds_ready, wait_for, WORK)
 
 
 @library(scope="SUITE", auto_keywords=False)
@@ -25,7 +25,7 @@ class CephadmSteps:
         self.provisioned = False
 
     @keyword("Provision Cluster")
-    def provision(self, image, rock, output, retain_on_failure):
+    def provision(self, image, rock, output, retain_on_failure, beta_line=""):
         if retain_on_failure not in {"0", "1"}:
             raise ValueError("CEPH_SMOKE_RETAIN must be 0 or 1")
         self.retain_on_failure = retain_on_failure == "1"
@@ -40,7 +40,7 @@ class CephadmSteps:
             raise RuntimeError(
                 "The live fixture needs sudo on a disposable LXD host")
         self.cluster = Cluster(archive, Path(output), image=image or None,
-                               progress=logger.console)
+                               progress=logger.console, beta_line=beta_line)
         self.cluster.provision()
         self.provisioned = True
         logger.console("[fixture] Cluster ready; starting qualification")
@@ -112,6 +112,31 @@ class CephadmSteps:
     def osds_up_in(self):
         wait_for("3 OSDs up/in", lambda: osds_ready(
             self.cluster.ceph_json("status"), 3), timeout=600)
+
+    @keyword("Read the running Cephadm storage digest")
+    def beta_digest(self):
+        return wait_for("pinned core daemons on three hosts and full quorum",
+                        self.cluster.beta_cluster_digest, timeout=600)
+
+    @keyword("Cephadm finishes healthy without crashes")
+    def beta_health(self):
+        def ready():
+            try:
+                sample = self.cluster.health_sample()
+            except RuntimeError as error:
+                raise ValueError("Cephadm health probe failed") from error
+            return beta_health_ready(sample)
+
+        with self.cluster.cmd.activity("Waiting for clean Cephadm health"):
+            wait_for("HEALTH_OK without Cephadm crashes", ready,
+                     timeout=180, interval=10)
+
+    @keyword("the RBD pool has three replicas")
+    def rbd_replicas(self):
+        pool = self.cluster.ceph_json("osd", "pool", "get", "smoke-rbd",
+                                      "size")
+        if pool.get("size") != 3:
+            raise RuntimeError(f"Expected three RBD pool replicas: {pool}")
 
     @keyword("a replicated RBD pool")
     def rbd_pool(self):

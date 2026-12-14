@@ -180,6 +180,92 @@ class SmokeTests(unittest.TestCase):
         status["osdmap"]["num_up_osds"] = 3
         self.assertTrue(smoke.osds_ready(status, 3))
 
+    def test_beta_source_matches_pinned_release_and_single_manifest(self):
+        digest = "sha256:" + "a" * 64
+        image = f"ghcr.io/canonical/ceph@{digest}"
+        manifest = {"mediaType": "application/vnd.oci.image.manifest.v1+json"}
+        info = {"Os": "linux", "Architecture": "amd64", "Digest": digest,
+                "Labels": {"ceph": "True"}}
+        releases = (("quincy", "17.2.9", "ubuntu:22.04"),
+                    ("squid", "19.2.3", "ubuntu:24.04"),
+                    ("tentacle", "20.2.4", "ubuntu:26.04"))
+        with tempfile.TemporaryDirectory() as tmp:
+            for line, version, guest in releases:
+                with self.subTest(line=line):
+                    label = "org.opencontainers.image.version"
+                    info["Labels"][label] = version
+                    cluster = smoke.Cluster(None, Path(tmp),
+                                            image=image, beta_line=line)
+                    cluster.cmd.run = mock.Mock(side_effect=[
+                        json.dumps(manifest), json.dumps(info)])
+                    self.assertEqual(cluster.resolve_source(),
+                                     "docker://" + image)
+                    self.assertEqual(cluster.guest_image, guest)
+            for changed, reason in (
+                    (dict(Digest="sha256:" + "b" * 64), "different digest"),
+                    (dict(Labels={"ceph": "True"}), "image has version")):
+                with self.subTest(reason=reason):
+                    changed_info = json.dumps({**info, **changed})
+                    cluster.cmd.run = mock.Mock(side_effect=[
+                        json.dumps(manifest), changed_info])
+                    with self.assertRaisesRegex(ValueError, reason):
+                        cluster.resolve_source()
+            cluster.requested_image = "ghcr.io/canonical/ceph:edge"
+            cluster.cmd.run = mock.Mock()
+            with self.assertRaisesRegex(ValueError, "pinned manifest"):
+                cluster.resolve_source()
+            cluster.cmd.run.assert_not_called()
+            cluster.requested_image = image
+            cluster.cmd.run = mock.Mock(return_value=json.dumps({
+                "mediaType": "application/vnd.oci.image.index.v1+json"}))
+            with self.assertRaisesRegex(ValueError, "single image manifest"):
+                cluster.resolve_source()
+
+    def test_beta_storage_checks_distinct_hosts_and_actual_image(self):
+        nodes = ["node0", "node1", "node2"]
+        image = "registry.example/ceph@sha256:" + "a" * 64
+        rows = [
+            {"daemon_type": kind, "hostname": node, "status_desc": "running",
+             "container_image_digests": [image]}
+            for kind, count in (("mon", 3), ("mgr", 2), ("osd", 3))
+            for node in nodes[:count]
+        ]
+        self.assertTrue(smoke.beta_core_ready(rows, nodes, image))
+        rows[-1]["hostname"] = nodes[0]
+        self.assertFalse(smoke.beta_core_ready(rows, nodes, image))
+        rows[-1]["hostname"] = nodes[-1]
+        rows[-1]["container_image_digests"] = ["registry.example/ceph:other"]
+        with self.assertRaisesRegex(RuntimeError, "candidate image"):
+            smoke.beta_core_ready(rows, nodes, image)
+
+    def test_beta_health_only_retries_known_transients_and_never_crashes(self):
+        clean = {"status": "HEALTH_OK", "checks": [], "crashes": 0,
+                 "crash_hosts": []}
+        self.assertTrue(smoke.beta_health_ready(clean))
+        warning = dict(clean, status="HEALTH_WARN", checks=["PG_DEGRADED"])
+        self.assertFalse(smoke.beta_health_ready(warning))
+        for sample in (dict(warning, crashes=1),
+                       dict(clean, crash_hosts=["node1"]),
+                       dict(warning, checks=["UNEXPECTED_CHECK"]),
+                       dict(clean, status="HEALTH_ERR")):
+            with self.subTest(sample=sample), self.assertRaises(ValueError):
+                smoke.beta_health_ready(sample)
+
+    def test_beta_health_counts_archived_crashes_and_local_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cluster = smoke.Cluster(None, Path(tmp))
+            cluster.ceph = mock.Mock(side_effect=[
+                '{"status":"HEALTH_OK","checks":{}}',
+                '[{"archived":true,"payload":"private"}]'])
+            cluster.node = mock.Mock(
+                side_effect=["", "/var/lib/ceph/crash/log", ""])
+            sample = cluster.health_sample()
+            self.assertEqual(sample["crashes"], 1)
+            self.assertEqual(sample["crash_hosts"], [cluster.nodes[1]])
+            self.assertTrue(cluster.ceph.call_args.kwargs["sensitive"])
+            log = Path(tmp) / "ceph-health-samples.jsonl"
+            self.assertNotIn("private", log.read_text())
+
     def test_wait_is_bounded(self):
         with self.assertRaisesRegex(TimeoutError, "never ready"):
             smoke.wait_for("never ready", lambda: False, timeout=0)

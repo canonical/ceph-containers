@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Runs in a new private directory with the fixture's KUBECONFIG.
+set -euo pipefail
+out=$1
+image=$2
+line=$3
+rook=$4
+profile=$5
+[[ $(kubectl config current-context) == "$profile" ]]
+here=$(dirname "$(realpath "$0")")
+export GITHUB_WORKSPACE="$PWD" ROOK_VERSION="$rook"
+curl -fsSL --retry 3 "https://github.com/rook/rook/archive/refs/tags/$rook.tar.gz" -o rook.tar.gz
+mkdir rook
+tar -xzf rook.tar.gz -C rook --strip-components=1
+examples=rook/deploy/examples
+if [[ $line == quincy ]]; then
+    (cd rook && tests/scripts/github-action-helper.sh create_cluster_prerequisites)
+else
+    rook/tests/scripts/github-action-helper.sh create_cluster_prerequisites
+    if [[ $line == squid ]]; then kubectl create -f "$examples/csi-operator.yaml"; fi
+    kubectl wait --for=condition=Established crd/drivers.csi.ceph.io crd/operatorconfigs.csi.ceph.io --timeout=2m
+fi
+kubectl wait --for=condition=Established crd/cephclusters.ceph.rook.io crd/cephblockpools.ceph.rook.io --timeout=2m
+
+sed "s|__CEPH_IMAGE__|$image|g" "$here/rook_collector.yaml.in" > "$out/collector.yaml"
+kubectl create -f "$out/collector.yaml"
+kubectl label namespace rook-ceph ceph.canonical.com/beta-collector=true
+sed -E "s|^( +image: )(docker.io/)?rook/ceph:.*|\1docker.io/rook/ceph:$rook|" "$examples/operator.yaml" > operator.yaml
+grep -Fq "image: docker.io/rook/ceph:$rook" operator.yaml
+kubectl create -f operator.yaml
+kubectl -n rook-ceph rollout status deployment/rook-ceph-operator --timeout=4m
+
+jq -n --arg image "$image" --arg line "$line" --slurpfile disks "$out/disks.json" '
+  {apiVersion:"ceph.rook.io/v1", kind:"CephCluster", metadata:{name:"my-cluster",namespace:"rook-ceph"},
+   spec:{cephVersion:{image:$image,allowUnsupported:false},dataDirHostPath:"/var/lib/rook",
+         mon:{count:3,allowMultiplePerNode:false},mgr:{count:1},crashCollector:{disable:false},
+         storage:{useAllNodes:false,useAllDevices:false,nodes:($disks[0] | to_entries |
+                  map({name:.key,devices:[{name:.value.device}]}))}}}
+  | if $line == "squid" then .spec.monitoring.metricsDisabled=true else . end' > "$out/cluster.json"
+kubectl create -f "$out/cluster.json"
+kubectl -n rook-ceph wait --for=condition=Ready cephcluster/my-cluster --timeout=15m
+kubectl set image --local -f "$examples/toolbox.yaml" "rook-ceph-tools=$image" -o yaml | kubectl create -f -
+kubectl -n rook-ceph rollout status deployment/rook-ceph-tools --timeout=4m
+kubectl create -f - <<'POOL'
+apiVersion: ceph.rook.io/v1
+kind: CephBlockPool
+metadata:
+  namespace: rook-ceph
+  name: replicapool
+spec:
+  failureDomain: host
+  replicated:
+    size: 3
+POOL
+kubectl -n rook-ceph wait --for=jsonpath='{.status.phase}'=Ready cephblockpool/replicapool --timeout=5m
