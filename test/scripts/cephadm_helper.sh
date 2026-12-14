@@ -96,9 +96,9 @@ function capture_bootstrap_diagnostics() {
 function bootstrap() {
     local image="${1:?missing}"
     local ip="${2:?missing}"
-    # Run cephadm bootstrap in a subshell so we can capture diagnostics on
-    # failure without losing the original non-zero exit code.
-    sudo cephadm --image "$image" bootstrap --mon-ip "$ip" --single-host-defaults --skip-dashboard || {
+    # Keep the generated dashboard password out of the public canary log.
+    sudo cephadm --image "$image" bootstrap --mon-ip "$ip" --single-host-defaults 2>&1 |
+        sed -u '/Password:/d' || {
         rc=$?
         echo "cephadm bootstrap failed with exit code $rc; capturing diagnostics" >&2
         capture_bootstrap_diagnostics || true
