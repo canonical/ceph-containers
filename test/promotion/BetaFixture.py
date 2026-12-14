@@ -1,6 +1,7 @@
 """Substitute the GitHub API, not the registry or the promotion logic."""
 from pathlib import Path
 import runpy
+import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import unquote
@@ -15,12 +16,16 @@ class BetaFixture:
     @keyword
     def configure_beta_fixture(self, repo):
         root = Path(__file__).resolve().parents[2]
-        path = root / "scripts/promote-tentacle-beta"
+        sys.path.insert(0, str(root / "scripts"))
+        import ceph_release
+        self.resolve = ceph_release.resolve
+        path = root / "scripts/promote-beta"
         assert path.is_file(), "Production beta helper is missing"
         self.beta = SimpleNamespace(**runpy.run_path(str(path)))
         self.registry = self.beta.Registry(repo)
         self.receipts = []
         self.runs = {}
+        self.jobs = {}
         self.refs = {}
         self.subject = None
         self.second_write = None
@@ -33,17 +38,32 @@ class BetaFixture:
         tag = f"rock/tentacle/{version}/{arch}/{stamp}"
         run = str(len(self.runs) + 1)
         source = f"{int(run):040x}"
-        self.runs[run] = {
+        self.runs[run, 1] = {
             "id": int(run), "path": ".github/workflows/publish_edge.yaml",
+            "run_attempt": 1, "status": "completed",
             "workflow_id": 69232314, "head_branch": "main", "event": "push",
             "conclusion": "success", "head_sha": source,
             "head_repository": {"full_name": "canonical/ceph-containers"},
             "repository": {"full_name": "canonical/ceph-containers"},
         }
+        published = f"2026-12-04T{int(run):02}:00:00Z"
+        end = f"2026-12-04T{int(run):02}:00:02Z"
+        self.jobs[run] = [{
+            "name": "publish_receipt", "status": "completed",
+            "conclusion": "success",
+            "run_id": int(run), "run_attempt": 1, "head_sha": source,
+            "started_at": published, "completed_at": end,
+            "steps": [{
+                "name": "Publish the inventory as a prerelease (never Latest)",
+                "status": "completed", "conclusion": "success",
+                "started_at": published, "completed_at": end,
+            }],
+        }]
         self.refs[tag] = {"object": {"type": "commit", "sha": source}}
         self.receipts.insert(0, {
+            "target_commitish": source,
             "tag_name": tag, "draft": False, "prerelease": True,
-            "published_at": f"2026-12-04T{int(run):02}:00:00Z",
+            "published_at": published,
             "author": {"login": "github-actions[bot]"},
             "body": (f"Image revision: `ghcr.io/canonical/ceph:{revision}`\n\n"
                      f"Pull by digest: `ghcr.io/canonical/ceph@{digest}`\n\n"
@@ -64,7 +84,11 @@ class BetaFixture:
         if path.startswith("git/ref/tags/"):
             return self.refs[path.removeprefix("git/ref/tags/")]
         if path.startswith("actions/runs/"):
-            return self.runs[path.removeprefix("actions/runs/")]
+            _, _, run, *rest = path.split("/")
+            if rest == ["jobs?filter=all&per_page=100"] and paginate:
+                return [{"jobs": self.jobs[run]}]
+            if len(rest) == 2 and rest[0] == "attempts":
+                return self.runs[run, int(rest[1])]
         raise AssertionError(f"Unexpected GitHub API call: {path}")
 
     @keyword
@@ -81,30 +105,31 @@ class BetaFixture:
             patch.object(self.registry, "manifest", read),
             patch.object(self.registry, "tag", side_effect=no_write),
         ):
-            return self.beta.resolve(self.registry, self.api)
+            return self.resolve(self.registry, self.api)
 
     @keyword
-    def a_tick_is_resolved(self):
+    def the_edge_digest_is_resolved(self):
         self.subject = self.resolve_tick()
 
     @keyword
-    def the_tick_should_test(self, revision, digest):
+    def the_pinned_revision_and_digest_should_be(self, revision, digest):
         assert self.subject["state"] == "qualify", self.subject
         assert self.subject["revision"] == revision, self.subject
         expected_image = f"{self.registry.repo}@{digest}"
         assert self.subject["image"] == expected_image, self.subject
 
     @keyword
-    def the_tick_should_be_no_change(self):
+    def beta_should_already_match_edge(self):
         assert self.subject["state"] == "no-change", self.subject
 
     @keyword
-    def a_fresh_tick_completes_successfully(self):
+    def a_newer_run_publishes_beta(self):
         subject = self.resolve_tick()
-        self.beta.publish(self.registry, self.api, subject, "success")
+        self.beta.publish(self.registry, self.api, subject,
+                          cephadm_result="success", rook_result="success")
 
     @keyword
-    def publication_is_attempted(self, outcome):
+    def publish_pinned_digest(self, cephadm_result, rook_result):
         tag = self.registry.tag
 
         def write(digest, alias):
@@ -117,7 +142,8 @@ class BetaFixture:
             tag(digest, alias)
 
         with patch.object(self.registry, "tag", write):
-            self.beta.publish(self.registry, self.api, self.subject, outcome)
+            self.beta.publish(self.registry, self.api, self.subject,
+                              cephadm_result, rook_result)
 
     @keyword
     def only_beta_aliases_were_written(self):
@@ -137,7 +163,7 @@ class BetaFixture:
 
     @keyword
     def the_edge_run_was_on_an_untrusted_ref(self):
-        self.runs["1"]["head_branch"] = "feature/other"
+        self.runs["1", 1]["head_branch"] = "feature/other"
 
     @keyword
     def beta_registry_reads_return_an_error(self):

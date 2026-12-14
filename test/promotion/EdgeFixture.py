@@ -15,12 +15,13 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class EdgeFixture:
-    ROBOT_LIBRARY_SCOPE = "SUITE"
+    ROBOT_LIBRARY_SCOPE = "TEST"
     ROBOT_AUTO_KEYWORDS = False
 
     @keyword
     def configure_edge_fixture(self, repo, revision, digest, tmp):
         assert repo.startswith("127.0.0.1:"), "Expected a loopback registry"
+        self.fault = ""
         self.root = Path(tempfile.mkdtemp(dir=tmp, prefix="edge-"))
         self.assets = self.root / "inventory"
         self.assets.mkdir()
@@ -75,22 +76,26 @@ class EdgeFixture:
         return subprocess.run(cmd, cwd=self.root, env=self.env, timeout=30,
                               text=True, capture_output=True)
 
-    def qualify(self, fault=""):
+    def qualify(self):
         self.output.write_text("")
         (self.root / "docker-calls").unlink(missing_ok=True)
         cmd = ("bash", str(ROOT / "scripts/qualify-tentacle-edge"), self.repo,
                self.env["REVISION"], self.env["VERSION"])
-        env = dict(self.env, EDGE_TEST_SMOKE_FAULT=fault)
+        env = dict(self.env, EDGE_TEST_SMOKE_FAULT=self.fault)
         return subprocess.run(cmd, cwd=self.root, env=env, timeout=30,
                               text=True, capture_output=True)
 
     @keyword
+    def the_edge_smoke_will_fail_at(self, fault):
+        self.fault = fault
+
+    @keyword
     def edge_smoke_runs_against_the_staged_revision(self):
-        result = self.qualify()
-        assert result.returncode == 0, result.stderr
+        self.smoke = self.qualify()
 
     @keyword
     def edge_smoke_should_use_only_the_staged_digest(self):
+        assert self.smoke.returncode == 0, self.smoke.stderr
         image = f"{self.repo}@{self.env['DIGEST']}"
         logs = (self.root / "docker-calls").read_text().splitlines()
         commands = [json.loads(line) for line in logs]
@@ -106,21 +111,22 @@ class EdgeFixture:
         assert self.output.read_text() == f"tag={revision}\ndigest={digest}\n"
 
     @keyword
-    def edge_smoke_should_fail_without_admission_outputs(self, fault):
-        result = self.qualify(fault)
-        assert (self.root / "docker-calls").exists(), result.stderr
-        assert result.returncode != 0, result.stdout
+    def edge_smoke_should_fail_without_admission_outputs(self):
+        assert (self.root / "docker-calls").exists(), self.smoke.stderr
+        assert self.smoke.returncode != 0, self.smoke.stdout
         assert not self.output.read_text()
 
     @keyword
-    def the_edge_writer_runs_successfully(self):
-        result = self.publish()
-        assert result.returncode == 0, result.stderr
+    def edge_publication_is_attempted(self):
+        self.publication = self.publish()
+
+    @keyword
+    def the_edge_writer_should_succeed(self):
+        assert self.publication.returncode == 0, self.publication.stderr
 
     @keyword
     def the_edge_writer_should_fail(self):
-        result = self.publish()
-        assert result.returncode != 0, result.stdout
+        assert self.publication.returncode != 0, self.publication.stdout
 
     @keyword
     def the_edge_receipt_should_identify(self, revision, digest):
