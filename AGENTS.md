@@ -54,3 +54,27 @@ test/promotion/run.sh --outputdir "$(mktemp -d)"
 
 See the [Cephadm guide](test/README.md) and [Beta guide](docs/publishing-and-promotion.md#run-the-two-tests-locally)
 for live commands and cluster requirements.
+
+## Tentacle Beta promotion
+
+Cephadm and Rook must both pass on the same Edge digest. Before each
+Beta tag update, the [publisher](scripts/promote-beta) must check that
+Edge still points to that digest and stop if it has changed. A failed
+smoke test must leave Beta unchanged. Older runs must never roll Beta back.
+[Manual runs](.github/workflows/promote_beta.yaml) default to read-only.
+
+Robot uses `crane` v0.21.5 to start a temporary local registry and check
+which digest each tag references. If you installed `crane` in `$bin` as
+shown in the [promotion guide](test/promotion/README.md), run
+`export PATH="$bin:$PATH"` in the same shell.
+
+Run these five offline scenarios from the repository root for quick
+feedback. CI runs the full suite.
+
+```sh
+test/promotion/run.sh --outputdir "$(mktemp -d)" \
+  --test 'Beta Publishes Only The Tested Digest' \
+  --test 'Beta Rejects A Stale Digest When Edge Advances' \
+  --test 'Both Smokes Must Succeed To Publish' \
+  --test '*Cannot Rewind Beta'
+```
