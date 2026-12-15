@@ -46,14 +46,13 @@ class Rook:
         self.cluster = cluster
         self.write = cluster.write_test_object
         self.read = cluster.read_test_object
+        self.placement = cluster.verify_object_placement
 
     def inspect(self, phase):
         c = self.cluster
         status = c._ceph("status")
         healthy(status)
-        digest = c.inspect_running_cluster(phase)
-        c.verify_object_placement()
-        return status["fsid"], digest
+        return status["fsid"], c.inspect_running_cluster(phase)
 
 
 @library(scope="TEST", auto_keywords=False)
@@ -61,6 +60,7 @@ class CandidateSoak:
     @keyword
     def seed_persistent_data(self, client, image, output):
         require(client in ("rook", "cephadm"), "Unknown cluster client")
+        self.client = client
         get = BuiltIn().get_library_instance
         self.io = (Rook(get("Rook")) if client == "rook"
                    else Cephadm(get("CephadmSteps").cluster))
@@ -85,10 +85,12 @@ class CandidateSoak:
         for name, data in dict([self.baseline, self.previous]).items():
             require(self.io.read(name) == data, f"Data changed for {name}")
         self.previous = self._write_and_read()
-        sample = dict(phase=phase, time=time.time(), fsid=fsid,
+        sample = dict(client=self.client, phase=phase, fsid=fsid,
                       source=self.source, digest=digest,
-                      elapsed=time.monotonic() - self.start,
                       health="HEALTH_OK", object=self.previous[0])
+        if self.client == "rook":
+            sample["acting"] = self.io.placement(sample["object"])
+        sample.update(time=time.time(), elapsed=time.monotonic() - self.start)
         with self.samples.open("a") as log:
             print(json.dumps(sample), file=log)
         logger.console(f"{phase}: HEALTH_OK, RADOS readback passed")

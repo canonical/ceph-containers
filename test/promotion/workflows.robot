@@ -134,8 +134,15 @@ Candidate Runs On One Machine With Read Only Permissions
     And Should Be Equal    ${workflow}[permissions]    ${{dict(contents='read', actions='read')}}
     And Dictionary Should Not Contain Key    ${jobs}[qualify]    permissions
     And Should Contain    ${jobs}[qualify][if]    refs/heads/main
-    And Should Be Equal    ${workflow}[concurrency][cancel-in-progress]    false
     And Should Be True    int($jobs['qualify']['timeout-minutes']) > 240
+
+Later Candidate Dispatches Cannot Replace Pending Runs
+    Given The Workflow    qualify_candidate
+    When The Workflow Is Loaded
+    Then Dictionary Should Not Contain Key    ${workflow}    concurrency
+    And Dictionary Should Not Contain Key    ${jobs}[qualify]    concurrency
+    ${upload}=    Evaluate    next(s for s in $jobs['qualify']['steps'] if s.get('uses', '').startswith('actions/upload-artifact@'))
+    And Should Be Equal    ${upload}[with][name]    \${{ inputs.line }}-candidate-\${{ github.run_id }}-\${{ github.run_attempt }}
 
 *** Keywords ***
 The Publisher Names Are Listed

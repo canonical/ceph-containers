@@ -1,5 +1,6 @@
 """Run one Candidate suite in order with only the LXD phases under sudo."""
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -7,26 +8,46 @@ import sys
 from xml.etree import ElementTree
 
 
-def live_evidence(folder, inputs):
-    """A Robot PASS alone can also come from a dry run."""
+def live_evidence(folder, inputs, prior):
+    """Require fresh samples from the expected client on a new cluster."""
     upgrade = folder.name == "upgrade"
+    client = "cephadm" if upgrade else folder.name
     source = inputs["stable"] if upgrade else inputs["image"]
     path = folder / "samples.jsonl"
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     times = [0] if upgrade else range(0, 7201, 300)
     if len(rows) != len(times):
         raise ValueError(f"Incomplete {folder.name} evidence")
+    if any(rows[0]["fsid"] == other["fsid"] for other in prior.values()):
+        raise ValueError(f"Reused cluster in {folder.name} evidence")
+    last = max((other["last"] for other in prior.values()), default=0)
+    objects = set()
     for due, row in zip(times, rows):
-        if not (row["phase"] == ("upgraded" if upgrade else f"sample-{due}")
+        stamp = row.get("time")
+        phase = "upgraded" if upgrade else f"sample-{due}"
+        if not (type(stamp) in (int, float) and math.isfinite(stamp)
+                and stamp > last):
+            raise ValueError(f"Bad time in {folder.name} evidence at {phase}")
+        if not (row.get("client") == client and row["phase"] == phase
                 and row["elapsed"] >= due
                 and (upgrade or row["elapsed"] < due + 300)
                 and row["fsid"] and row["fsid"] == rows[0]["fsid"]
-                and row["health"] == "HEALTH_OK" and row["object"]
+                and row["health"] == "HEALTH_OK"
+                and row["object"] and row["object"] not in objects
                 and row["source"] == source.split("@")[1]
                 and row["digest"] == inputs["image"].split("@")[1]):
-            raise ValueError(f"Inconsistent {folder.name} evidence")
-    return dict(fsid=rows[0]["fsid"], samples=len(rows),
-                elapsed=rows[-1]["elapsed"], digest=rows[-1]["digest"])
+            raise ValueError(f"Inconsistent {folder.name} evidence at {phase}")
+        if client == "rook":
+            acting = row.get("acting", [])
+            if (not isinstance(acting, list) or len(acting) != 3
+                    or not all(type(i) is int and i >= 0 for i in acting)
+                    or len(set(acting)) != 3):
+                raise ValueError("Invalid Rook replica placement")
+        objects.add(row["object"])
+        last = stamp
+    return dict(fsid=rows[0]["fsid"], first=rows[0]["time"], last=last,
+                samples=len(rows), elapsed=rows[-1]["elapsed"],
+                digest=rows[-1]["digest"])
 
 
 def run(output):
@@ -57,7 +78,8 @@ def run(output):
             if status != ("SKIP" if absent else "PASS"):
                 raise RuntimeError(f"Unexpected {phase} outcome: {status}")
             if not absent:
-                record["evidence"][phase] = live_evidence(folder, inputs)
+                record["evidence"][phase] = live_evidence(
+                    folder, inputs, record["evidence"])
             results[phase] = status
         record["passed"] = True
     finally:

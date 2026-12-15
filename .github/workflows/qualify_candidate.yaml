@@ -22,10 +22,6 @@ permissions:
   contents: read
   actions: read
 
-concurrency:
-  group: ceph-candidate
-  cancel-in-progress: false
-
 jobs:
   qualify:
     if: github.repository == 'canonical/ceph-containers' && github.ref == 'refs/heads/main'

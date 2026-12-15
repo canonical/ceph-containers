@@ -48,11 +48,18 @@ The Last Readback Covers Two Full Hours
     Then Should Be Equal As Integers    ${elapsed}    7200
     And Should Be Equal As Integers    ${samples}    25
 
-A Missed Sample Or Bad Readback Or Wrong Image Fails The Soak
+Rook Checks Three Replicas For Every Freshly Read Object
+    Given A New Candidate Runner
+    When The Soak Is Simulated
+    Then Each Sample Has Its Own Placement Check
+
+Invalid Timing, Data, Image Or Placement Fails The Soak
     FOR    ${fault}    ${reason}    IN
     ...    corruption    Data changed
     ...    delay         Missed a complete sample
     ...    drift         Running digest changed
+    ...    misplaced     Misplaced replicas
+    ...    stale-map     Placement for a different object
         Given A New Candidate Runner    ${fault}
         When Rejection Is Tested    Simulate Soak
         Then Should Be Equal    ${status}    FAIL
@@ -63,6 +70,14 @@ Rook Runs First And Only The Upgrade Can Be Skipped
     Given A New Candidate Runner
     When Simulate Cluster Sequence
     Then The Outcomes Should Be    PASS    PASS    SKIP    ${True}
+
+Reused Or Inconsistent Samples Cannot Qualify A Second Cluster
+    FOR    ${edit}    IN    copy-rook    same-cluster    wrong-client
+    ...    overlap    missing-time    repeat-time    repeat-object
+        Given A New Candidate Runner
+        When Run Keyword And Expect Error    *cephadm evidence*    Simulate Cluster Sequence    edit=${edit}
+        Then The Outcomes Should Be    PASS    FAIL    NOT RUN    ${False}
+    END
 
 A Dry Run Cannot Start Live Qualification
     Given A New Candidate Runner    dryrun
@@ -90,6 +105,8 @@ Both Soaks And A Successful Upgrade Provide Live Evidence
     And Should Be Equal As Integers    ${record}[evidence][rook][samples]    25
     And Should Be Equal As Integers    ${record}[evidence][cephadm][elapsed]    7200
     And Should Be Equal As Integers    ${record}[evidence][upgrade][samples]    1
+    And Should Be True    $record['evidence']['rook']['last'] < $record['evidence']['cephadm']['first']
+    And Should Be True    $record['evidence']['cephadm']['last'] < $record['evidence']['upgrade']['first']
 
 A Failed Rook Teardown Prevents Cephadm From Starting
     Given A New Candidate Runner    rook
@@ -97,9 +114,11 @@ A Failed Rook Teardown Prevents Cephadm From Starting
     Then The Outcomes Should Be    FAIL    NOT RUN    NOT RUN    ${False}
 
 An Upgrade Failure Cannot Become A Skip
-    Given A New Candidate Runner    upgrade
-    When Run Keyword And Expect Error    *failed*    Simulate Cluster Sequence    stable
-    Then The Outcomes Should Be    PASS    PASS    FAIL    ${False}
+    FOR    ${fault}    ${reason}    IN    upgrade    failed    lost-data    Data changed
+        Given A New Candidate Runner    ${fault}
+        When Run Keyword And Expect Error    *${reason}*    Simulate Cluster Sequence    stable
+        Then The Outcomes Should Be    PASS    PASS    FAIL    ${False}
+    END
 
 *** Keywords ***
 Candidate Inputs Are Resolved
@@ -117,6 +136,14 @@ The Soak Is Simulated
     VAR    ${elapsed}    ${elapsed}    scope=TEST
     ${samples}=    Get File    ${folder}/samples.jsonl
     VAR    ${samples}    ${{len($samples.splitlines())}}    scope=TEST
+
+Each Sample Has Its Own Placement Check
+    ${raw}=    Get File    ${folder}/samples.jsonl
+    ${rows}=    Evaluate    [json.loads(line) for line in $raw.splitlines()]    modules=json
+    ${mapped}=    Mapped Rook Objects
+    Length Should Be    ${mapped}    25
+    Should Be Equal    ${mapped}    ${{[r["object"] for r in $rows]}}
+    Should Be True    all(r["acting"] == [2, 0, 1] for r in $rows)
 
 A New Candidate Runner
     [Arguments]    ${fault}=${EMPTY}

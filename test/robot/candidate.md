@@ -4,7 +4,9 @@ Run [the same Robot suite](candidate.robot) locally or select **Qualify Ceph
 Beta for Candidate** on `main`. Select one release and supply the run ID and
 attempt of the [Beta workflow](../../.github/workflows/promote_beta.yaml)
 that published its current digest. The manual workflow has read access
-only. It never changes tags.
+only. It never changes tags. Each dispatch uses one runner. A later dispatch
+cannot replace a pending run, even for the same release. Separate runs can
+proceed in parallel when runners are available.
 
 The resolver verifies the release's publish job, publication archive, linked
 qualification and both client reports. Retries can use earlier reports from
@@ -37,7 +39,8 @@ uv run --no-project --with-requirements test/robot/requirements-cephadm-smoke.tx
    Each runs for two hours once healthy. Every five minutes, including the
    start and end, check cluster identity, health, quorum, running images,
    storage and crashes. Read the original and previous objects. Write a
-   fresh object and compare the bytes.
+   fresh object and compare the bytes. For Rook, verify that the three
+   replicas of that object are on three different hosts.
 3. If available, start a new Cephadm cluster on same-series Stable, write
    data, upgrade to Beta and check old and new data. Check `<line>-stable`
    and `<line>-stable-amd64`. Skip only when both are absent or Stable
@@ -45,18 +48,23 @@ uv run --no-project --with-requirements test/robot/requirements-cephadm-smoke.tx
    point release or a different series fail qualification.
 
 A failed test or cleanup stops the run. Check `qualification.json` for the
-inputs, phase results, cluster IDs, elapsed times and sample counts.
+inputs, phase results, cluster IDs, first and last sample times and counts.
+Each phase needs a distinct cluster ID. Sample times must increase across
+all phases. Each phase must use a new object for each sample.
 A pass requires 25 healthy samples for each soak and one readback on the
 upgraded cluster when applicable. Each phase has `report.html`, `log.html`,
 `output.xml` and diagnostics. Successful probes append to `samples.jsonl`.
-CI uploads the directory as `<line>-candidate-<run>-<attempt>`.
+Each sample identifies the client and object. Rook samples also list the
+three OSDs in `acting`. CI uploads the directory as
+`<line>-candidate-<run>-<attempt>`.
 
 ## Check without VMs
 
-The dry run checks syntax and keywords. The offline scenarios exercise
-publication retries, rejected inputs, timing, data loss and cleanup.
+The dry run checks syntax and keywords. The [offline scenarios](../promotion/README.md)
+exercise publication retries, rejected inputs, timing, data loss, simulated
+upgrades and cleanup. Only a live run tests the clusters.
 
 ```sh
 uvx --from robotframework==7.5.1 robot --dryrun --outputdir "$(mktemp -d)" test/robot/candidate.robot
-test/promotion/run.sh --suite candidate --suite workflows --outputdir "$(mktemp -d)"
+test/promotion/run.sh --suite candidate --suite upgrade --suite workflows --outputdir "$(mktemp -d)"
 ```

@@ -14,6 +14,7 @@ from BetaRun import BetaRun, NEXT, PIN, ROOT, beta_evidence
 sys.path.insert(0, str(ROOT / "test/robot"))
 import candidate  # noqa: E402
 import CandidateSoak as soak  # noqa: E402
+from rook_smoke import RookBeta  # noqa: E402
 import run_candidate  # noqa: E402
 
 
@@ -108,14 +109,32 @@ class CandidateFixture:
     def simulate_soak(self):
         return self._simulate_samples(self.output)
 
+    def _rook(self, folder):
+        rook = RookBeta()
+        rook.out, rook.object = folder, "setup-object"
+        rook.hosts = {0: "a", 1: "b", 2: "c"}
+        rook.nodes = set(rook.hosts.values())
+        rook._get = Mock(return_value={"spec": {
+            "failureDomain": "host", "replicated": {"size": 3}}})
+        acting = [0, 1, 1] if self.fault == "misplaced" else [2, 0, 1]
+        self.maps = rook._ceph = Mock(side_effect=lambda *args: dict(
+            objname=rook.object if self.fault == "stale-map" else args[-1],
+            acting=acting))
+        return soak.Rook(rook)
+
+    @keyword
+    def mapped_rook_objects(self):
+        return [call.args[-1] for call in self.maps.call_args_list]
+
     def _simulate_samples(self, folder):
         probe = soak.CandidateSoak()
-        probe.io = Mock()
-        probe.io.inspect.return_value = ("fsid", PIN)
-        probe.io.write.side_effect = lambda name: self.objects.setdefault(
-            name, name)
-        probe.io.read.side_effect = self.objects.get
-        probe.fsid = "fsid"
+        probe.client = ("cephadm" if folder.name in ("cephadm", "upgrade")
+                        else "rook")
+        probe.io = self._rook(folder) if probe.client == "rook" else Mock()
+        probe.fsid = folder.name
+        probe.io.inspect = Mock(return_value=(probe.fsid, PIN))
+        probe.io.write = lambda name: self.objects.setdefault(name, name)
+        probe.io.read = self.objects.get
         probe.source = PIN
         probe.samples = folder / "samples.jsonl"
         probe.baseline = probe.previous = probe._write_and_read()
@@ -131,19 +150,43 @@ class CandidateFixture:
             if self.fault == "delay":
                 clock.now += delay
             if self.fault == "drift":
-                probe.io.inspect.return_value = ("fsid", NEXT)
+                probe.io.inspect.return_value = (probe.fsid, NEXT)
 
         clock.sleep.side_effect = advance
         with patch.object(soak, "time", clock):
-            clock.time.side_effect = clock.monotonic
+            offset = 8000 * (1 + len(self.calls))
+            clock.time.side_effect = lambda: offset + clock.now
             if folder.name == "upgrade":
                 probe.source, probe.start = NEXT, 0
+                if self.fault == "lost-data":
+                    self.objects.pop(probe.baseline[0])
                 return probe.verify_cluster_and_data("ceph@" + PIN, "upgraded")
             duration = 300 if self.fault == "short" else 7200
             return probe.observe_the_cluster("ceph@" + PIN, duration, 300)
 
+    def _edit_cephadm_samples(self, edit):
+        path = self.output / "cephadm" / "samples.jsonl"
+        rook = (self.output / "rook" / path.name).read_text()
+        if edit == "copy-rook":
+            path.write_text(rook)
+            return
+        rows = [json.loads(s) for s in path.read_text().splitlines()]
+        if edit == "same-cluster":
+            for row in rows:
+                row["fsid"] = "rook"
+        elif edit == "overlap":
+            rows[0]["time"] = json.loads(rook.splitlines()[-1])["time"]
+        elif edit == "missing-time":
+            del rows[0]["time"]
+        elif edit == "wrong-client":
+            rows[0]["client"] = "rook"
+        else:
+            field = edit.removeprefix("repeat-")
+            rows[1][field] = rows[0][field]
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
     @keyword
-    def simulate_cluster_sequence(self, stable=""):
+    def simulate_cluster_sequence(self, stable="", edit=""):
         folder = self.output
         inputs = dict(line="tentacle", image="ceph@" + PIN,
                       stable="ceph@" + NEXT if stable else "",
@@ -164,6 +207,8 @@ class CandidateFixture:
                 if self.fault == "other-image":
                     path = folder / phase / "samples.jsonl"
                     path.write_text(path.read_text().replace(PIN, NEXT))
+                if phase == "cephadm" and edit:
+                    self._edit_cephadm_samples(edit)
 
         options = "--dryrun" if self.fault == "dryrun" else ""
         with (patch.dict(os.environ, ROBOT_OPTIONS=options),

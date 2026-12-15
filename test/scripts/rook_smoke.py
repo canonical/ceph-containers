@@ -344,13 +344,16 @@ class RookBeta:
         return self._kubectl("exec", TOOLBOX, "--", "rados", "-p",
                              "replicapool", "get", name or self.object, "-")
 
-    def verify_object_placement(self):
+    def verify_object_placement(self, name=None):
         pool = self._get("cephblockpool/replicapool")["spec"]
         require(pool["failureDomain"] == "host"
                 and pool["replicated"]["size"] == 3, "Wrong pool policy")
-        mapping = self._ceph("osd", "map", "replicapool", self.object)
+        name = name or self.object
+        mapping = self._ceph("osd", "map", "replicapool", name)
         self._save("object-placement", mapping)
+        require(mapping["objname"] == name, "Placement for a different object")
         verify_replicas(mapping, self.hosts, self.nodes)
+        return mapping["acting"]
 
     def collect_diagnostics_and_delete_nodes(self):
         if self.work is None:
