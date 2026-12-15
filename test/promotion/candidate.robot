@@ -48,6 +48,29 @@ The Last Readback Covers Two Full Hours
     Then Should Be Equal As Integers    ${elapsed}    7200
     And Should Be Equal As Integers    ${samples}    25
 
+Both Rook Workers Must Follow The Private Clock Before Deployment
+    Given A New Candidate Runner
+    When Check Rook Clocks    192.168.39.1    2    -9.2ms
+    Then File Should Exist    ${folder}/clock-m02.txt
+    And File Should Exist    ${folder}/clock-m03.txt
+    FOR    ${source}    ${replies}    ${offset}    IN
+    ...    192.168.39.2    2    +1ms
+    ...    192.168.39.1    1    +1ms
+    ...    192.168.39.1    2    -10ms
+        Given A New Candidate Runner
+        When Run Keyword And Expect Error    *m03 not synchronized*
+        ...    Check Rook Clocks    ${source}    ${replies}    ${offset}
+        Then File Should Exist    ${folder}/clock-m03.txt
+    END
+
+Monitor Clock Skew Stops The Soak And Records The Offset
+    Given A New Candidate Runner
+    When Rejection Is Tested    Inspect Skewed Rook
+    Then Should Be Equal    ${status}    FAIL
+    And Should Contain    ${message}    MON_CLOCK_SKEW
+    ${offsets}=    Get File    ${folder}/time-sync-sample-300.json
+    And Should Contain    ${offsets}    "skew": 0.08
+
 Rook Checks Three Replicas For Every Freshly Read Object
     Given A New Candidate Runner
     When The Soak Is Simulated

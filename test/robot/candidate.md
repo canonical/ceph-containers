@@ -33,7 +33,13 @@ uv run --no-project --with-requirements test/robot/requirements-cephadm-smoke.tx
   python -B test/robot/run_candidate.py "$out"
 ```
 
-1. Rook runs on three Kubernetes VMs. The runner removes them and checks
+1. Rook runs on three Kubernetes VMs. The control plane pulls a pinned
+   BusyBox image from Docker Hub and serves its clock on its private IP
+   (UDP 123). The two workers use systemd-timesyncd every 16 seconds.
+   Each needs two replies and an offset below 10 ms before deployment.
+   See `clock-*.txt` for the initial readings. A monitor clock warning
+   fails the soak and triggers a `ceph time-sync-status` diagnostic.
+   The runner retains its own clock settings. It removes the VMs and checks
    that the domains and disk directory are gone before it starts Cephadm.
 2. Cephadm runs on three fresh LXD VMs. Both tests use the same Beta digest.
    Each runs for two hours once healthy. Every five minutes, including the

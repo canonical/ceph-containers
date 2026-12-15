@@ -109,6 +109,26 @@ class CandidateFixture:
     def simulate_soak(self):
         return self._simulate_samples(self.output)
 
+    @keyword
+    def check_rook_clocks(self, server, replies, offset):
+        probe = soak.CandidateSoak()
+        probe.rook = Mock(out=self.output)
+        probe.source_ip = "192.168.39.1"
+        probe.peers = ["m02", "m03"]
+        first = b"Server: 192.168.39.1 (seed)\nOffset: +2us\nPacket count: 3\n"
+        last = (f"Server: {server} (seed)\nOffset: {offset}\n"
+                f"Packet count: {replies}\n").encode()
+        probe._ssh = Mock(side_effect=[first, last])
+        probe.rook_clocks_are_synchronized()
+
+    @keyword
+    def inspect_skewed_rook(self):
+        r = self._rook(self.output)
+        health = {"status": "HEALTH_WARN", "checks": {"MON_CLOCK_SKEW": {}}}
+        r.cluster._ceph.side_effect = [
+            {"health": health}, {"time_skew_status": {"c": {"skew": 0.08}}}]
+        r.inspect("sample-300")
+
     def _rook(self, folder):
         rook = RookBeta()
         rook.out, rook.object = folder, "setup-object"

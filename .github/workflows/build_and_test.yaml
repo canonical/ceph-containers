@@ -24,7 +24,7 @@ permissions:
 
 jobs:
   qualify:
-    if: github.repository == 'canonical/ceph-containers' && github.ref == 'refs/heads/qualification/candidate/ceph-2177-7981404'
+    if: github.repository == 'canonical/ceph-containers' && github.ref == 'refs/heads/qualification/candidate/ceph-2177-clock-d9a3071'
     runs-on: self-hosted-linux-amd64-noble-large
     timeout-minutes: 420
     steps:

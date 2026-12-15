@@ -1,6 +1,8 @@
 """Run the same timed RADOS probes on the two live Beta fixtures."""
+from ipaddress import IPv4Address
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -14,6 +16,21 @@ from cephadm_fixture import WORK, beta_health_ready
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from rook_smoke import healthy, require  # noqa: E402
+
+
+# BusyBox 1.37.0-musl, linux/amd64. The server never sets the clock.
+NTP_IMAGE = (
+    "docker.io/library/busybox@sha256:"
+    "47e8a8e752c64dd4f9135800f970f5a666ad53e2d3fea8e2fba8eea4ebe6fb1a")
+
+
+def clock_ready(status, source):
+    packets = re.search(r"Packet count:\s+(\d+)", status)
+    offset = re.search(r"Offset:\s+[+-]?(\d+(?:\.\d+)?)(us|ms)?\s", status)
+    if not packets or int(packets[1]) < 2 or not offset:
+        return False
+    limit = {"us": 10000, "ms": 10, None: 0.01}[offset[2]]
+    return f"Server: {source} " in status and float(offset[1]) < limit
 
 
 class Cephadm:
@@ -51,12 +68,48 @@ class Rook:
     def inspect(self, phase):
         c = self.cluster
         status = c._ceph("status")
+        if "MON_CLOCK_SKEW" in status["health"]["checks"]:
+            try:
+                c._save("time-sync-" + phase, c._ceph("time-sync-status"))
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                logger.warn(f"Could not record monitor offsets: {error}")
         healthy(status)
         return status["fsid"], c.inspect_running_cluster(phase)
 
 
 @library(scope="TEST", auto_keywords=False)
 class CandidateSoak:
+    def _ssh(self, node, command):
+        return self.rook._run("minikube", "-p", self.rook.profile, "ssh",
+                              "--node", node, "--", command)
+
+    @keyword
+    def start_a_private_rook_time_source(self):
+        self.rook = r = BuiltIn().get_library_instance("Rook")
+        self.source_ip = IPv4Address(r._run(
+            "minikube", "-p", r.profile, "ip").decode().strip())
+        self.peers = sorted(r.nodes - {r.profile})
+        self._ssh(
+            r.profile, "sudo systemctl mask --runtime --now systemd-timesyncd"
+            " && sudo docker run -d --read-only --cap-drop=ALL"
+            " --cap-add=NET_BIND_SERVICE"
+            f" -p {self.source_ip}:123:123/udp {NTP_IMAGE} ntpd -nwl")
+        for node in self.peers:
+            self._ssh(
+                node, f"printf '[Time]\\nNTP={self.source_ip}\\nFallbackNTP="
+                "\\nPollIntervalMinSec=16\\nPollIntervalMaxSec=16\\n'"
+                " | sudo tee /etc/systemd/timesyncd.conf >/dev/null"
+                " && sudo systemctl restart systemd-timesyncd")
+
+    @keyword
+    def rook_clocks_are_synchronized(self):
+        for node in self.peers:
+            cmd = "LC_ALL=C timedatectl timesync-status"
+            status = self._ssh(node, cmd).decode()
+            (self.rook.out / f"clock-{node}.txt").write_text(status)
+            require(clock_ready(status, self.source_ip),
+                    f"{node} not synchronized to {self.source_ip}: {status}")
+
     @keyword
     def seed_persistent_data(self, client, image, output):
         require(client in ("rook", "cephadm"), "Unknown cluster client")
