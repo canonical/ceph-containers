@@ -17,7 +17,7 @@ Rook Retains Replicated Data Throughout The Soak
     Given A disposable three-node Kubernetes cluster
     And Start A Private Rook Time Source
     And Wait Until Keyword Succeeds    4 minutes    5 seconds    Rook Clocks Are Synchronized
-    And Rook deploys the pinned image and a client writes a RADOS object
+    And Rook deploys the pinned image and a client writes a RADOS object    8
     And Seed Persistent Data    rook    ${IMAGE}    ${OUTPUT DIR}
     When The Cluster Handles Repeated Creates Overwrites And Deletes
     Then Verified Writes And Deletes Cover Three Hours

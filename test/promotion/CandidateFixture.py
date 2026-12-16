@@ -220,6 +220,17 @@ class CandidateFixture:
             {"health": health}, {"time_skew_status": {"c": {"skew": 0.08}}}]
         r.inspect("sample-300")
 
+    @keyword
+    def rook_reports_pool_layout(self, pg_num: int, pgp_num: int, mode):
+        self.rook_pool = RookBeta()
+        self.rook_pool.out = self.output
+        self.rook_pool._ceph = Mock(return_value=dict(
+            pg_num=pg_num, pgp_num=pgp_num, pg_autoscale_mode=mode))
+
+    @keyword
+    def check_candidate_pool_layout(self):
+        self.rook_pool.fixed_placement_groups_are_ready(8)
+
     def _rook(self, folder):
         rook = RookBeta()
         rook.out, rook.object = folder, "setup-object"
@@ -259,6 +270,8 @@ class CandidateFixture:
                       pgmap={"pgs_by_state": [{"state_name": "active+clean"}]})
         if self.fault == "under-load":
             status["health"]["status"] = "HEALTH_WARN"
+        if self.fault == "peering":
+            status["pgmap"]["pgs_by_state"].append({"state_name": "peering"})
         batch = dict(cycles=count, status=status)
         probe.io.write = lambda name: self.objects.setdefault(name, name)
         probe.io.read = self.objects.get

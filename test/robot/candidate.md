@@ -49,6 +49,8 @@ uv run --no-project --with-requirements test/robot/requirements-cephadm-smoke.tx
    fails the soak and triggers a `ceph time-sync-status` diagnostic.
    The runner retains its own clock settings. It removes the VMs and checks
    that the domains and disk directory are gone before it starts Cephadm.
+   The disposable Rook cluster disables PG autoscaling and starts the test
+   with eight placement groups in the replicated pool.
 2. Cephadm runs on three fresh LXD VMs. The first VM pulls the fixture
    registry from Amazon ECR Public. If the pull fails, it tries the same
    pinned manifest at `mirror.gcr.io`. Both tests use the same Beta digest.
