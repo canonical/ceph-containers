@@ -6,6 +6,7 @@ image=$2
 line=$3
 rook=$4
 profile=$5
+pg_count=${6:-0}
 [[ $(kubectl config current-context) == "$profile" ]]
 here=$(dirname "$(realpath "$0")")
 export GITHUB_WORKSPACE="$PWD" ROOK_VERSION="$rook"
@@ -43,6 +44,13 @@ kubectl create -f "$out/cluster.json"
 kubectl -n rook-ceph wait --for=condition=Ready cephcluster/my-cluster --timeout=15m
 kubectl set image --local -f "$examples/toolbox.yaml" "rook-ceph-tools=$image" -o yaml | kubectl create -f -
 kubectl -n rook-ceph rollout status deployment/rook-ceph-tools --timeout=4m
+if [[ $pg_count != 0 ]]; then
+    # Keep the disposable soak cluster from resizing pools during the workload.
+    toolbox=(kubectl -n rook-ceph exec deployment/rook-ceph-tools -- ceph)
+    "${toolbox[@]}" osd pool set noautoscale
+    "${toolbox[@]}" config set mon osd_pool_default_pg_autoscale_mode off
+    "${toolbox[@]}" config set mon osd_pool_default_pg_num "$pg_count"
+fi
 kubectl create -f - <<'POOL'
 apiVersion: ceph.rook.io/v1
 kind: CephBlockPool

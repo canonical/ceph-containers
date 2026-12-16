@@ -157,6 +157,22 @@ Monitor Clock Skew Stops The Soak And Records The Offset
     ${offsets}=    Get File    ${folder}/time-sync-sample-300.json
     And Should Contain    ${offsets}    "skew": 0.08
 
+Only A Fixed Rook Pool With Eight Placement Groups Is Ready
+    Given A New Candidate Runner
+    FOR    ${pg_num}    ${pgp_num}    ${mode}    IN
+    ...    8            4             off
+    ...    4            4             off
+    ...    8            8             on
+        And Rook Reports Pool Layout    ${pg_num}    ${pgp_num}    ${mode}
+        When Rejection Is Tested    Check Candidate Pool Layout
+        Then Should Be Equal    ${status}    FAIL
+        And Should Contain    ${message}    Expected fixed PG layout
+    END
+    Given Rook Reports Pool Layout    8    8    off
+    When Check Candidate Pool Layout
+    ${layout}=    Then Get File    ${folder}/pool-placement-groups.json
+    And Should Be True    ${{json.loads($layout) == dict(pg_num=8, pgp_num=8, pg_autoscale_mode="off")}}
+
 Rook Checks Three Replicas For Every Freshly Read Object
     Given A New Candidate Runner
     When The Soak Is Simulated
@@ -170,6 +186,7 @@ Invalid Timing, Data, Image Or Placement Fails The Soak
     ...    restart       Core daemons restarted
     ...    short-batch   Short I/O batch
     ...    under-load    HEALTH_WARN
+    ...    peering       Unclean PGs
     ...    misplaced     Misplaced replicas
     ...    stale-map     Placement for a different object
         Given A New Candidate Runner    ${fault}

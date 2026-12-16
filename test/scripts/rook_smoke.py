@@ -273,11 +273,22 @@ class RookBeta:
         self._save("disks", disks)
         require(len(set(files)) == 6, "Shared VM disk backing file")
 
-    def deploy_cluster(self):
+    def deploy_cluster(self, pg_count: int = 0):
         self._run("bash", str(ROBOT_DIR / "deploy-rook-beta"), str(self.out),
                   self.image, self.line, self.policy.rook, self.profile,
-                  timeout=1800, log="deploy.log")
+                  str(pg_count), timeout=1800, log="deploy.log")
         self.object = "qualification-" + uuid4().hex
+
+    def fixed_placement_groups_are_ready(self, pg_count: int):
+        props = self._ceph("osd", "pool", "get", "replicapool", "all")
+        observed = self._save("pool-placement-groups", {
+            key: props.get(key)
+            for key in ("pg_num", "pgp_num", "pg_autoscale_mode")
+        })
+        expected = dict(pg_num=pg_count, pgp_num=pg_count,
+                        pg_autoscale_mode="off")
+        require(observed == expected,
+                f"Expected fixed PG layout {expected}, got {observed}")
 
     def storage_is_ready(self, phase):
         healthy(self._save("ceph-status-" + phase, self._ceph("status")))
