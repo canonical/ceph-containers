@@ -179,7 +179,7 @@ class CandidateSoak:
         return readings
 
     @keyword
-    def verify_cluster_and_data(self, image, phase):
+    def verify_cluster_and_data(self, image, phase, cycles=None):
         fsid, digest = self.io.inspect(phase)
         require(fsid == self.fsid, "Cluster identity changed")
         require(digest == image.split("@")[1], "Running digest changed")
@@ -197,7 +197,7 @@ class CandidateSoak:
         if self.client == "rook":
             sample["acting"] = self.io.placement(sample["object"])
         if phase != "upgraded":
-            sample.update(cycles=self.completed, nodes=self._resources(),
+            sample.update(cycles=cycles, nodes=self._resources(),
                           bytes_used=self.io.disk)
         sample.update(time=time.time(), elapsed=time.monotonic() - self.start)
         with self.samples.open("a") as log:
@@ -206,17 +206,27 @@ class CandidateSoak:
 
     @keyword
     def exercise_the_cluster(self, image):
-        self.completed = 0
+        completed = 0
         self.start = time.monotonic()
-        # One bounded batch runs alongside each check. Join before teardown.
+        # Keep the 30-second batches running during slower Cephadm refreshes.
+        # Join the checkpoint worker before the final readback or teardown.
         with ThreadPoolExecutor(max_workers=1) as worker:
-            for due in range(0, DURATION, WINDOW):
+            checkpoint = None
+            for due in range(0, DURATION + 1, WINDOW):
                 self._wait_for_window(due)
-                batch = worker.submit(self.io.workload, self.fsid,
-                                      self.baseline[0] + "-io")
+                if checkpoint is not None and checkpoint.done():
+                    checkpoint.result()
+                    checkpoint = None
                 if due % CHECKPOINT == 0:
-                    self.verify_cluster_and_data(image, f"sample-{due}")
-                result = batch.result()
+                    require(checkpoint is None,
+                            f"Checkpoint at {due - CHECKPOINT}s still running "
+                            f"at {due}s")
+                    if due == DURATION:
+                        break
+                    checkpoint = worker.submit(
+                        self.verify_cluster_and_data, image, f"sample-{due}",
+                        completed)
+                result = self.io.workload(self.fsid, self.baseline[0] + "-io")
                 status = result["status"]
                 require(status["fsid"] == self.fsid, "Cluster ID changed")
                 if self.client == "rook":
@@ -225,12 +235,11 @@ class CandidateSoak:
                     healthy(status)
                 count = result["cycles"]
                 require(count == CYCLES, f"Short I/O batch at {due}s: {count}")
-                self.completed += count
+                completed += count
                 logger.info(f"{due}s: HEALTH_OK under load, "
-                            f"{self.completed} verified cycles complete")
-        self._wait_for_window(DURATION)
-        self.verify_cluster_and_data(image, f"sample-{DURATION}")
-        return time.monotonic() - self.start, self.completed
+                            f"{completed} verified cycles complete")
+        self.verify_cluster_and_data(image, f"sample-{DURATION}", completed)
+        return time.monotonic() - self.start, completed
 
     def _wait_for_window(self, due):
         deadline = self.start + due

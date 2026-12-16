@@ -113,6 +113,18 @@ The Last Readback Covers Three Hours Of Verified I/O
     ${probes}=    And Remaining Probes
     And Should Be Equal As Integers    ${probes}    2
 
+Slow Cephadm Checkpoints Leave All Workload Batches Intact
+    Given A New Candidate Runner    slow-checkpoint
+    When Simulate Cluster Sequence
+    Then The Outcomes Should Be    PASS    PASS    SKIP    ${True}
+    And Should Be Equal As Integers    ${record}[evidence][cephadm][samples]    37
+    And Should Be Equal As Integers    ${record}[evidence][cephadm][cycles]    9000
+
+An Unfinished Cephadm Checkpoint Stops The Soak Before The Next Checkpoint
+    Given A New Candidate Runner    overdue-checkpoint
+    When Run Keyword And Expect Error    *Checkpoint at 0s still running at 300s*    Simulate Cluster Sequence
+    Then The Outcomes Should Be    PASS    FAIL    NOT RUN    ${False}
+
 Both Rook Workers Must Follow The Private Clock Before Deployment
     Given A New Candidate Runner
     When Check Rook Clocks    192.168.39.1    2    -9.2ms

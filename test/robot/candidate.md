@@ -72,9 +72,12 @@ During cycle 13 the client requests cluster status before it deletes the
 object. The runner checks cluster identity, quorum, OSDs, placement groups
 and health from this response. Every five minutes, including the start
 and end, it checks the image digest, daemon restarts and crash reports.
-It reads the original object and the previous checkpoint, removes the
-previous checkpoint and verifies a fresh write. The original object stays
-until teardown. Rook must place each checkpoint on three separate hosts.
+Each checkpoint during the soak runs alongside the workload. It must
+finish before the next checkpoint so a Cephadm refresh can span several
+30-second batches without interrupting them.
+The checkpoint reads the original object and the previous checkpoint's
+object, removes the latter and verifies a fresh write. The original object
+stays until teardown. Rook must place each checkpoint on three separate hosts.
 
 A failed test or cleanup stops the run. Check `qualification.json` for the
 inputs, phase results, cluster IDs, first and last sample times and counts.
@@ -84,9 +87,9 @@ A pass requires 9,000 completed cycles and 37 valid checkpoints per soak,
 plus one readback on the upgraded cluster when applicable. Each phase
 has `report.html`, `log.html`,
 `output.xml` and diagnostics. Successful probes append to `samples.jsonl`.
-Each soak sample records the completed cycles, Ceph bytes used and each
-VM's cumulative CPU ticks and available memory. Use changes between samples
-to inspect resource trends. Rook samples also list the
+Each soak sample records the cycles completed when the checkpoint started,
+Ceph bytes used and each VM's cumulative CPU ticks and available memory.
+Use changes between samples to inspect resource trends. Rook samples also list the
 three OSDs in `acting`. CI uploads the directory as
 `<line>-candidate-<run>-<attempt>`.
 

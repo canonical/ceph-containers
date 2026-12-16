@@ -1,11 +1,12 @@
 """Exercise the Candidate reader against the real Beta writer's records."""
+from concurrent.futures import Future
 from hashlib import sha256
 from io import BytesIO
 import json
 import os
 import subprocess
 import sys
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 from zipfile import ZipFile
 
 from robot.api.deco import keyword
@@ -263,6 +264,25 @@ class CandidateFixture:
         probe.baseline = probe.previous = probe._write_and_read()
         clock = Mock(now=0)
         clock.monotonic.side_effect = lambda: clock.now
+        pending = []
+        inspection_time = 0
+        if probe.client == "cephadm":
+            inspection_time = {"slow-checkpoint": 85,
+                               "overdue-checkpoint": 301}.get(self.fault, 0)
+
+        def finish_checkpoint():
+            if pending and pending[0][0] <= clock.now:
+                _, task, action, args = pending.pop(0)
+                try:
+                    task.set_result(action(*args))
+                except Exception as error:
+                    task.set_exception(error)
+
+        def submit(action, *args):
+            task = Future()
+            pending.append((clock.now + inspection_time, task, action, args))
+            finish_checkpoint()
+            return task
 
         def advance(delay):
             clock.now += delay
@@ -276,6 +296,7 @@ class CandidateFixture:
                 probe.io.inspect.return_value = (probe.fsid, NEXT)
             if self.fault == "restart":
                 probe.io.daemons = {"mon.a": "restarted"}
+            finish_checkpoint()
 
         clock.sleep.side_effect = advance
         with patch.object(soak, "time", clock):
@@ -287,7 +308,11 @@ class CandidateFixture:
                     self.objects.pop(probe.baseline[0])
                 return probe.verify_cluster_and_data("ceph@" + PIN, "upgraded")
             duration = 300 if self.fault == "short" else 10800
-            with patch.object(soak, "DURATION", duration):
+            executor = MagicMock()
+            executor.__enter__.return_value.submit.side_effect = submit
+            with (patch.object(soak, "DURATION", duration),
+                  patch.object(soak, "ThreadPoolExecutor",
+                               return_value=executor)):
                 return probe.exercise_the_cluster("ceph@" + PIN)
 
     def _edit_cephadm_samples(self, edit):
