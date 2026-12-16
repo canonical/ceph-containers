@@ -17,6 +17,9 @@ import uuid
 GIB = 1024**3
 HEARTBEAT_SECONDS = 30
 WORK = "/root/ceph-feature-smoke"
+# Official registry:2, linux/amd64. Both mirrors serve this exact manifest.
+REGISTRY = ("registry@sha256:"
+            "46faa9a1ae6813194b53921a370f2f4f8c5e1aae228a89bceafef5847a6a3278")
 BETA_RELEASES = {"quincy": ("17.2.", "ubuntu:22.04"),
                  "squid": ("19.2.", "ubuntu:24.04"),
                  "tentacle": ("20.2.", "ubuntu:26.04")}
@@ -354,6 +357,19 @@ class Cluster:
                                f"match source digest {expected_digest}")
         return pinned_reference(tagged, digest or "")
 
+    def start_registry(self):
+        seed = self.nodes[0]
+        image = "public.ecr.aws/docker/library/" + REGISTRY
+        try:
+            self.node(seed, "docker", "pull", image, timeout=90)
+        except RuntimeError:
+            image = "mirror.gcr.io/library/" + REGISTRY
+            self.node(seed, "docker", "pull", image, timeout=90)
+        # Only a pull can fall back. Start the registry exactly once.
+        self.node(seed, "docker", "run", "--pull=never", "-d",
+                  "--restart=always", "--name", "registry", "-p", "5000:5000",
+                  image, timeout=300, label="Starting the fixture registry")
+
     def provision(self):
         memory = int(next(
             line.split()[1]
@@ -417,14 +433,7 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
             self.put(name, "/etc/docker/daemon.json",
                      json.dumps({"insecure-registries": [registry]}))
             self.node(name, "systemctl", "restart", "docker")
-        if self.beta_line:
-            # Retry the download only. Create the registry exactly once.
-            wait_for("fixture registry image", lambda: self.node(
-                seed, "docker", "pull", "registry:2", timeout=90),
-                timeout=180, interval=15)
-        self.node(seed, "docker", "run", "-d", "--restart=always",
-                  "--name", "registry", "-p", "5000:5000", "registry:2",
-                  timeout=300, label="Starting the fixture registry")
+        self.start_registry()
         wait_for("registry", lambda: self.node(
             seed, "curl", "-fsS", f"http://{registry}/v2/") == "{}")
         tagged = f"{registry}/canonical/ceph:candidate"
@@ -501,18 +510,20 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
         return ({row.get("hostname") for row in rows} == set(self.nodes)
                 and daemons_ready(rows, len(self.nodes), self.image))
 
-    def beta_cluster_digest(self, image=None):
+    def beta_cluster_digest(self, image=None, *, rows=None):
         image = image or self.image
-        rows = self.ceph_json("orch", "ps", "--refresh")
+        if rows is None:
+            rows = self.ceph_json("orch", "ps", "--refresh")
         if not beta_core_ready(rows, self.nodes, image):
-            return None
+            raise RuntimeError("Core daemons are not ready on three hosts")
         monitors = {row["daemon_id"] for row in rows
                     if row["daemon_type"] == "mon"}
         quorum = self.ceph_json("quorum_status")["quorum_names"]
         if len(monitors) != 3 or len(quorum) != 3 or set(quorum) != monitors:
-            return None
+            raise RuntimeError(
+                f"Expected three monitors in quorum, got {quorum}")
         if not osds_ready(self.ceph_json("status"), len(self.nodes)):
-            return None
+            raise RuntimeError("Expected three OSDs up and in")
         return image.rpartition("@")[2]
 
     def health_sample(self):

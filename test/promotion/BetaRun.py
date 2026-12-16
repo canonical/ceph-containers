@@ -115,7 +115,7 @@ class BetaRun:
               patch.dict(os.environ, self.env, clear=True),
               patch.object(writer, "github", self.metadata),
               patch.object(beta_evidence, "github", self.metadata),
-              patch.object(beta_evidence, "command", return_value=self.zip),
+              patch.object(beta_evidence, "github_get", return_value=self.zip),
               patch.object(writer, "Registry", return_value=registry),
               patch.object(writer, "verify_receipt",
                            return_value=self.subject)):

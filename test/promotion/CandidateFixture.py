@@ -3,23 +3,76 @@ from hashlib import sha256
 from io import BytesIO
 import json
 import os
+import subprocess
 import sys
 from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 from robot.api.deco import keyword
 
-from BetaRun import BetaRun, NEXT, PIN, ROOT, beta_evidence
+from BetaRun import BetaRun, NEXT, PIN, ROOT
 
 sys.path.insert(0, str(ROOT / "test/robot"))
 import candidate  # noqa: E402
+import candidate_io  # noqa: E402
 import CandidateSoak as soak  # noqa: E402
+from cephadm_fixture import Cluster  # noqa: E402
 from rook_smoke import RookBeta  # noqa: E402
 import run_candidate  # noqa: E402
 
 
+class ScratchPool:
+    """In-memory subset of Ioctx for the same code the two clients run."""
+    def __init__(self, fault):
+        self.fault = fault
+        self.data, self.operations = {}, []
+        self.peak = 0
+
+    def stat(self, name):
+        if name not in self.data:
+            if self.fault == "denied" and self.operations:
+                raise PermissionError("stat denied")
+            raise FileNotFoundError(name)
+
+    def write_full(self, name, data):
+        changed = name in self.data
+        self.operations.append("overwrite" if changed else "create")
+        if not changed or self.fault != "stale":
+            self.data[name] = data
+        self.peak = max(self.peak, sum(map(len, self.data.values())))
+
+    def read(self, name, length):
+        self.operations.append("read")
+        return self.data[name][:length]
+
+    def remove_object(self, name):
+        self.operations.append("delete")
+        if self.fault != "retained":
+            del self.data[name]
+
+    def mon_command(self, command, payload):
+        self.checked_at = (self.operations.count("overwrite"), len(self.data))
+        return 0, b'{"fsid":"test"}', ""
+
+
 class CandidateFixture:
     ROBOT_AUTO_KEYWORDS = False
+
+    @keyword
+    def a_rate_limited_registry_mirror(self, both=False):
+        self.cluster = Cluster(None, ROOT)
+        self.cluster.node = Mock(side_effect=[
+            RuntimeError("HTTP 429"), RuntimeError("HTTP 429") if both else "",
+            "started"])
+
+    @keyword
+    def start_fixture_registry(self):
+        self.cluster.start_registry()
+
+    @keyword
+    def registry_commands(self):
+        return [(call.args[2], call.args[-1])
+                for call in self.cluster.node.call_args_list]
 
     @keyword
     def a_published_beta(self, line):
@@ -36,6 +89,7 @@ class CandidateFixture:
         self.stable = self.version
         self.error = False
         self.status = "completed"
+        self.fail_path = None
 
     @keyword
     def change_candidate_input(self, field, value):
@@ -87,15 +141,38 @@ class CandidateFixture:
             "ceph": "True", "org.opencontainers.image.version": version}})
 
     @keyword
+    def a_github_read_fails(self, path, fault, count: int):
+        self.fail_path, self.fault, self.failures = path, fault, count
+        self.reads = []
+        return self.reads
+
+    def _gh(self, args, **options):
+        if args[:2] != ("gh", "api") or len(args) != 3:
+            raise AssertionError("Expected a GitHub GET")
+        path = args[-1].removeprefix(f"repos/{candidate.GITHUB_REPO}/")
+        if path == self.fail_path:
+            self.reads.append(path)
+            if len(self.reads) <= self.failures:
+                if self.fault == "timeout":
+                    raise subprocess.TimeoutExpired(args, options["timeout"])
+                if self.fault == "corrupt":
+                    return subprocess.CompletedProcess(args, 0, b"bad zip")
+                url = "https://example.test/file?sig=private"
+                error = f'Get "{url}": {self.fault}'
+                return subprocess.CompletedProcess(args, 1, b"partial",
+                                                   error.encode())
+        archives = {"actions/artifacts/44/zip": self.raw,
+                    "actions/artifacts/33/zip": self.beta.zip}
+        data = archives.get(path) or json.dumps(self.api(path)).encode()
+        return subprocess.CompletedProcess(args, 0, data)
+
+    @keyword
     def resolve_candidate(self):
         data = BytesIO()
         with ZipFile(data, "w") as archive:
             archive.writestr("publication.json", json.dumps(self.pub))
         self.raw = data.getvalue()
-        with (patch.object(candidate, "github", self.api),
-              patch.object(beta_evidence, "github", self.api),
-              patch.object(beta_evidence, "command",
-                           side_effect=[self.raw, self.beta.zip])):
+        with patch.object(subprocess, "run", self._gh), patch("time.sleep"):
             return candidate.resolve(self, self.beta.line, "123", "3")
 
     @keyword
@@ -108,6 +185,39 @@ class CandidateFixture:
     @keyword
     def simulate_soak(self):
         return self._simulate_samples(self.output)
+
+    @keyword
+    def remaining_probes(self):
+        return len(self.objects)
+
+    @keyword
+    def exercise_the_scratch_pool(self):
+        pool = ScratchPool(self.fault)
+        with patch.object(candidate_io.time, "sleep"):
+            candidate_io.exercise(pool, "scratch", FileNotFoundError, pool)
+        return pool
+
+    @keyword
+    def check_rook_clocks(self, server, replies, offset):
+        probe = soak.CandidateSoak()
+        probe.rook = Mock(out=self.output)
+        probe.source_ip = "192.168.39.1"
+        probe.peers = ["m02", "m03"]
+        first = b"Server: 192.168.39.1 (seed)\nOffset: +2us\nPacket count: 3\n"
+        # Minikube SSH can return ANSI colour and CRLF on a pseudo-terminal.
+        last = (f"\x1b[0;94mServer:\x1b[0m {server} (seed)\r\n"
+                f"\x1b[0;94mOffset:\x1b[0m {offset}\r\n"
+                f"\x1b[0;94mPacket count:\x1b[0m {replies}\r\n").encode()
+        probe._ssh = Mock(side_effect=[first, last])
+        probe.rook_clocks_are_synchronized()
+
+    @keyword
+    def inspect_skewed_rook(self):
+        r = self._rook(self.output)
+        health = {"status": "HEALTH_WARN", "checks": {"MON_CLOCK_SKEW": {}}}
+        r.cluster._ceph.side_effect = [
+            {"health": health}, {"time_skew_status": {"c": {"skew": 0.08}}}]
+        r.inspect("sample-300")
 
     def _rook(self, folder):
         rook = RookBeta()
@@ -133,8 +243,21 @@ class CandidateFixture:
         probe.io = self._rook(folder) if probe.client == "rook" else Mock()
         probe.fsid = folder.name
         probe.io.inspect = Mock(return_value=(probe.fsid, PIN))
+        probe.io.daemons = probe.daemons = {"mon.a": "original"}
+        probe.io.disk = 4096
+        probe._resources = lambda: {}
+        count = 24 if self.fault == "short-batch" else 25
+        status = dict(fsid=probe.fsid, quorum=[0, 1, 2],
+                      health=dict(status="HEALTH_OK", mutes=[], checks={}),
+                      mgrmap=dict(available=True),
+                      osdmap=dict(num_osds=3, num_up_osds=3, num_in_osds=3),
+                      pgmap={"pgs_by_state": [{"state_name": "active+clean"}]})
+        if self.fault == "under-load":
+            status["health"]["status"] = "HEALTH_WARN"
+        probe.io.workload = lambda *_: dict(cycles=count, status=status)
         probe.io.write = lambda name: self.objects.setdefault(name, name)
         probe.io.read = self.objects.get
+        probe.io.remove = self.objects.pop
         probe.source = PIN
         probe.samples = folder / "samples.jsonl"
         probe.baseline = probe.previous = probe._write_and_read()
@@ -151,18 +274,21 @@ class CandidateFixture:
                 clock.now += delay
             if self.fault == "drift":
                 probe.io.inspect.return_value = (probe.fsid, NEXT)
+            if self.fault == "restart":
+                probe.io.daemons = {"mon.a": "restarted"}
 
         clock.sleep.side_effect = advance
         with patch.object(soak, "time", clock):
-            offset = 8000 * (1 + len(self.calls))
+            offset = 12000 * (1 + len(self.calls))
             clock.time.side_effect = lambda: offset + clock.now
             if folder.name == "upgrade":
                 probe.source, probe.start = NEXT, 0
                 if self.fault == "lost-data":
                     self.objects.pop(probe.baseline[0])
                 return probe.verify_cluster_and_data("ceph@" + PIN, "upgraded")
-            duration = 300 if self.fault == "short" else 7200
-            return probe.observe_the_cluster("ceph@" + PIN, duration, 300)
+            duration = 300 if self.fault == "short" else 10800
+            with patch.object(soak, "DURATION", duration):
+                return probe.exercise_the_cluster("ceph@" + PIN)
 
     def _edit_cephadm_samples(self, edit):
         path = self.output / "cephadm" / "samples.jsonl"

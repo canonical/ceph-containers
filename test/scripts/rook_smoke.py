@@ -288,6 +288,10 @@ class RookBeta:
         require(spec["cephVersion"]["image"] == self.image, "Wrong CR image")
         pods = self._get("pods")["items"]
         roles = pinned_workloads(pods, nodes, self.image, self.line)
+        self.core_containers = {
+            p["metadata"]["name"]: p["metadata"]["uid"] for p in pods
+            if p["metadata"].get("labels", {}).get("app") in
+            ("rook-ceph-mon", "rook-ceph-mgr", "rook-ceph-osd")}
         self._save("images-" + phase, roles)
         operator, = [p for p in pods if p["metadata"].get("labels", {}).get(
             "app") == "rook-ceph-operator"]

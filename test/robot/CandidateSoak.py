@@ -1,6 +1,9 @@
-"""Run the same timed RADOS probes on the two live Beta fixtures."""
+"""Run the same timed RADOS workload on the two live Beta fixtures."""
+from concurrent.futures import ThreadPoolExecutor
+from ipaddress import IPv4Address
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -10,10 +13,28 @@ from robot.api import logger
 from robot.api.deco import keyword, library
 from robot.libraries.BuiltIn import BuiltIn
 
+from candidate_io import CHECKPOINT, CYCLES, DURATION, WINDOW
 from cephadm_fixture import WORK, beta_health_ready
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from rook_smoke import healthy, require  # noqa: E402
+from rook_smoke import TOOLBOX, healthy, require  # noqa: E402
+
+
+PROGRAM = Path(__file__).with_name("candidate_io.py").read_text()
+# BusyBox 1.37.0-musl, linux/amd64. The server never sets the clock.
+NTP_IMAGE = (
+    "public.ecr.aws/docker/library/busybox@sha256:"
+    "47e8a8e752c64dd4f9135800f970f5a666ad53e2d3fea8e2fba8eea4ebe6fb1a")
+
+
+def clock_ready(status, source):
+    status = re.sub(r"\x1b\[[0-9;]*m", "", status)
+    packets = re.search(r"Packet count:\s+(\d+)", status)
+    offset = re.search(r"Offset:\s+[+-]?(\d+(?:\.\d+)?)(us|ms)?\s", status)
+    if not packets or int(packets[1]) < 2 or not offset:
+        return False
+    limit = {"us": 10000, "ms": 10, None: 0.01}[offset[2]]
+    return f"Server: {source} " in status and float(offset[1]) < limit
 
 
 class Cephadm:
@@ -25,7 +46,20 @@ class Cephadm:
         status = c.ceph_json("status")
         healthy(status)
         require(beta_health_ready(c.health_sample()), "Unhealthy Cephadm")
-        return status["fsid"], c.beta_cluster_digest()
+        rows = c.ceph_json("orch", "ps", "--refresh")
+        digest = c.beta_cluster_digest(rows=rows)
+        self.daemons = {r["daemon_name"]: (r["container_id"], r["started"])
+                        for r in rows
+                        if r["daemon_type"] in ("mon", "mgr", "osd")}
+        self.disk = status["pgmap"]["bytes_used"]
+        return status["fsid"], digest
+
+    def workload(self, fsid, prefix):
+        return json.loads(self.cluster.container(
+            "python3", "-c", PROGRAM, "smoke-rbd", fsid, prefix, timeout=50))
+
+    def remove(self, name):
+        self.cluster.container("rados", "-p", "smoke-rbd", "rm", name)
 
     def write(self, name):
         c = self.cluster
@@ -48,15 +82,67 @@ class Rook:
         self.read = cluster.read_test_object
         self.placement = cluster.verify_object_placement
 
-    def inspect(self, phase):
+    def workload(self, fsid, prefix):
+        return json.loads(self.cluster._kubectl(
+            "exec", TOOLBOX, "--", "python3", "-c", PROGRAM,
+            "replicapool", fsid, prefix, timeout=50))
+
+    def remove(self, name):
+        self.cluster._kubectl("exec", TOOLBOX, "--", "rados", "-p",
+                              "replicapool", "rm", name)
+
+    def check_health(self, status, phase):
         c = self.cluster
-        status = c._ceph("status")
+        if "MON_CLOCK_SKEW" in status["health"]["checks"]:
+            try:
+                c._save("time-sync-" + phase, c._ceph("time-sync-status"))
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                logger.warn(f"Could not record monitor offsets: {error}")
         healthy(status)
-        return status["fsid"], c.inspect_running_cluster(phase)
+
+    def inspect(self, phase):
+        status = self.cluster._ceph("status")
+        self.check_health(status, phase)
+        digest = self.cluster.inspect_running_cluster(phase)
+        self.daemons = self.cluster.core_containers
+        self.disk = status["pgmap"]["bytes_used"]
+        return status["fsid"], digest
 
 
 @library(scope="TEST", auto_keywords=False)
 class CandidateSoak:
+    def _ssh(self, node, command):
+        return self.rook._run("minikube", "-p", self.rook.profile, "ssh",
+                              "--node", node, "--", command)
+
+    @keyword
+    def start_a_private_rook_time_source(self):
+        self.rook = r = BuiltIn().get_library_instance("Rook")
+        self.source_ip = IPv4Address(r._run(
+            "minikube", "-p", r.profile, "ip").decode().strip())
+        self.peers = sorted(r.nodes - {r.profile})
+        self._ssh(
+            r.profile, "sudo systemctl mask --runtime --now systemd-timesyncd"
+            " && sudo docker run -d --read-only --cap-drop=ALL"
+            " --cap-add=NET_BIND_SERVICE"
+            f" -p {self.source_ip}:123:123/udp {NTP_IMAGE} ntpd -nwl")
+        for node in self.peers:
+            self._ssh(
+                node, f"printf '[Time]\\nNTP={self.source_ip}\\nFallbackNTP="
+                "\\nPollIntervalMinSec=16\\nPollIntervalMaxSec=16\\n'"
+                " | sudo tee /etc/systemd/timesyncd.conf >/dev/null"
+                " && sudo systemctl restart systemd-timesyncd")
+
+    @keyword
+    def rook_clocks_are_synchronized(self):
+        for node in self.peers:
+            cmd = ("LC_ALL=C SYSTEMD_COLORS=0 "
+                   "timedatectl --no-pager timesync-status")
+            status = self._ssh(node, cmd).decode()
+            (self.rook.out / f"clock-{node}.txt").write_text(status)
+            require(clock_ready(status, self.source_ip),
+                    f"{node} not synchronized to {self.source_ip}: {status}")
+
     @keyword
     def seed_persistent_data(self, client, image, output):
         require(client in ("rook", "cephadm"), "Unknown cluster client")
@@ -66,6 +152,7 @@ class CandidateSoak:
                    else Cephadm(get("CephadmSteps").cluster))
         self.samples = Path(output) / "samples.jsonl"
         self.fsid, self.source = self.io.inspect("initial")
+        self.daemons = self.io.daemons
         require(self.fsid and self.source == image.split("@")[1],
                 "Initial image or cluster identity mismatch")
         self.baseline = self.previous = self._write_and_read()
@@ -77,35 +164,79 @@ class CandidateSoak:
         require(self.io.read(name) == data, "Fresh RADOS readback failed")
         return name, data
 
+    def _resources(self):
+        # CPU counters are cumulative ticks. Keep the raw readings for trends.
+        cmd = ("awk '/^cpu / {print $2+$3+$4+$7+$8, $5+$6} "
+               "/^MemAvailable:/ {print $2}' /proc/stat /proc/meminfo")
+        c = self.io.cluster
+        readings = {}
+        for node in sorted(c.nodes):
+            raw = (self._ssh(node, cmd) if self.client == "rook"
+                   else c.node(node, "sh", "-c", cmd))
+            busy, idle, avail = map(int, raw.split())
+            readings[node] = dict(busy_ticks=busy, idle_ticks=idle,
+                                  available_kib=avail)
+        return readings
+
     @keyword
     def verify_cluster_and_data(self, image, phase):
         fsid, digest = self.io.inspect(phase)
         require(fsid == self.fsid, "Cluster identity changed")
         require(digest == image.split("@")[1], "Running digest changed")
+        if phase != "upgraded":
+            require(self.io.daemons == self.daemons,
+                    f"Core daemons restarted or changed at {phase}")
         for name, data in dict([self.baseline, self.previous]).items():
             require(self.io.read(name) == data, f"Data changed for {name}")
+        if self.previous != self.baseline:
+            self.io.remove(self.previous[0])
         self.previous = self._write_and_read()
         sample = dict(client=self.client, phase=phase, fsid=fsid,
                       source=self.source, digest=digest,
                       health="HEALTH_OK", object=self.previous[0])
         if self.client == "rook":
             sample["acting"] = self.io.placement(sample["object"])
+        if phase != "upgraded":
+            sample.update(cycles=self.completed, nodes=self._resources(),
+                          bytes_used=self.io.disk)
         sample.update(time=time.time(), elapsed=time.monotonic() - self.start)
         with self.samples.open("a") as log:
             print(json.dumps(sample), file=log)
         logger.console(f"{phase}: HEALTH_OK, RADOS readback passed")
 
     @keyword
-    def observe_the_cluster(self, image, seconds: int, interval: int):
-        require(0 < interval <= seconds, "Invalid sampling interval")
+    def exercise_the_cluster(self, image):
+        self.completed = 0
         self.start = time.monotonic()
-        for due in range(0, seconds + interval, interval):
-            deadline = self.start + min(due, seconds)
-            time.sleep(max(0, deadline - time.monotonic()))
-            require(time.monotonic() < deadline + interval,
-                    "Missed a complete sample interval")
-            self.verify_cluster_and_data(image, f"sample-{min(due, seconds)}")
-        return time.monotonic() - self.start
+        # One bounded batch runs alongside each check. Join before teardown.
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            for due in range(0, DURATION, WINDOW):
+                self._wait_for_window(due)
+                batch = worker.submit(self.io.workload, self.fsid,
+                                      self.baseline[0] + "-io")
+                if due % CHECKPOINT == 0:
+                    self.verify_cluster_and_data(image, f"sample-{due}")
+                result = batch.result()
+                status = result["status"]
+                require(status["fsid"] == self.fsid, "Cluster ID changed")
+                if self.client == "rook":
+                    self.io.check_health(status, f"health-{due}")
+                else:
+                    healthy(status)
+                count = result["cycles"]
+                require(count == CYCLES, f"Short I/O batch at {due}s: {count}")
+                self.completed += count
+                logger.info(f"{due}s: HEALTH_OK under load, "
+                            f"{self.completed} verified cycles complete")
+        self._wait_for_window(DURATION)
+        self.verify_cluster_and_data(image, f"sample-{DURATION}")
+        return time.monotonic() - self.start, self.completed
+
+    def _wait_for_window(self, due):
+        deadline = self.start + due
+        time.sleep(max(0, deadline - time.monotonic()))
+        require(time.monotonic() < deadline + WINDOW,
+                f"Missed a complete sample interval at {due}s")
 
     @keyword
     def remove_rook_and_check_the_host(self):

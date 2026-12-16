@@ -16,6 +16,33 @@ A Beta Writer Retry Can Reuse Earlier Client Reports
         And Should Contain    ${pin}[skip_reason]    No same-series Stable
     END
 
+Temporary GitHub Timeouts Preserve The Pinned Beta
+    FOR    ${path}    ${fault}    IN
+    ...    actions/runs/123/attempts/3    net/http: TLS handshake timeout
+    ...    actions/artifacts/44/zip       net/http: TLS handshake timeout
+    ...    actions/artifacts/33/zip       timeout
+        Given A Published Beta    tentacle
+        ${reads}=    And A GitHub Read Fails    ${path}    ${fault}    2
+        When Candidate Inputs Are Resolved
+        Then Length Should Be    ${reads}    3
+        And Should Be Equal    ${pin}[publication_id]    44
+        And Should Be Equal    ${pin}[image]    ${pin}[qualification][subject][image]
+    END
+
+Persistent Timeouts Or Invalid Evidence Stop Qualification
+    FOR    ${fault}    ${count}    ${reason}    IN
+    ...    net/http: TLS handshake timeout    3    TLS handshake timeout
+    ...    HTTP 403                           1    HTTP 403
+    ...    corrupt                            1    checksum mismatch
+        Given A Published Beta    tentacle
+        ${reads}=    And A GitHub Read Fails    actions/artifacts/44/zip    ${fault}    3
+        When Rejection Is Tested    Resolve Candidate
+        Then Should Be Equal    ${status}    FAIL
+        And Should Contain    ${message}    ${reason}
+        And Should Not Contain    ${message}    sig=private
+        And Length Should Be    ${reads}    ${count}
+    END
+
 A Supported Stable Image Enables An Upgrade To The Pinned Beta
     Given A Published Beta    tentacle
     And Change Candidate Input    stable    20.2.3
@@ -42,11 +69,72 @@ Invalid Evidence Or A Failed Stable Lookup Cannot Qualify Candidate
         And Should Contain    ${message}    ${reason}
     END
 
-The Last Readback Covers Two Full Hours
+Every Cycle Checks Both Versions And Frees Its Space
+    Given A New Candidate Runner
+    ${pool}=    When Exercise The Scratch Pool
+    Then Should Be True    $pool.operations == ['create', 'read', 'overwrite', 'read', 'delete'] * 25
+    And Should Be True    $pool.checked_at == (13, 1)
+    And Should Be Equal As Integers    ${pool.peak}    65536
+    And Should Be Empty    ${pool.data}
+
+Lost Overwrites And Unverified Deletes Stop The Workload
+    FOR    ${fault}    ${cause}    IN
+    ...    stale       Bad overwrite readback
+    ...    retained    to be absent
+    ...    denied      stat denied
+        Given A New Candidate Runner    ${fault}
+        When Rejection Is Tested    Exercise The Scratch Pool
+        Then Should Be Equal    ${status}    FAIL
+        And Should Contain    ${message}    ${cause}
+    END
+
+The Backup Mirror Starts One Registry From The Same Manifest
+    Given A Rate Limited Registry Mirror
+    When Start Fixture Registry
+    ${calls}=    Then Registry Commands
+    And Should Be True    [action for action, _ in $calls] == ["pull", "pull", "run"]
+    And Should Start With    ${calls}[0][1]    public.ecr.aws/docker/library/registry@sha256:
+    And Should Start With    ${calls}[1][1]    mirror.gcr.io/library/registry@sha256:
+    And Should Be True    len({image.split("@")[1] for _, image in $calls}) == 1
+    And Should Be Equal    ${calls}[1][1]    ${calls}[2][1]
+
+Two Failed Pulls Stop Setup Before The Registry Starts
+    Given A Rate Limited Registry Mirror    both=${True}
+    When Run Keyword And Expect Error    *HTTP 429*    Start Fixture Registry
+    ${calls}=    Then Registry Commands
+    And Should Be True    [action for action, _ in $calls] == ["pull", "pull"]
+
+The Last Readback Covers Three Hours Of Verified I/O
     Given A New Candidate Runner
     When The Soak Is Simulated
-    Then Should Be Equal As Integers    ${elapsed}    7200
-    And Should Be Equal As Integers    ${samples}    25
+    Then Should Be Equal As Integers    ${elapsed}    10800
+    And Should Be Equal As Integers    ${samples}    37
+    And Should Be Equal As Integers    ${completed}    9000
+    ${probes}=    And Remaining Probes
+    And Should Be Equal As Integers    ${probes}    2
+
+Both Rook Workers Must Follow The Private Clock Before Deployment
+    Given A New Candidate Runner
+    When Check Rook Clocks    192.168.39.1    2    -9.2ms
+    Then File Should Exist    ${folder}/clock-m02.txt
+    And File Should Exist    ${folder}/clock-m03.txt
+    FOR    ${source}    ${replies}    ${offset}    IN
+    ...    192.168.39.2    2    +1ms
+    ...    192.168.39.1    1    +1ms
+    ...    192.168.39.1    2    -10ms
+        Given A New Candidate Runner
+        When Run Keyword And Expect Error    *m03 not synchronized*
+        ...    Check Rook Clocks    ${source}    ${replies}    ${offset}
+        Then File Should Exist    ${folder}/clock-m03.txt
+    END
+
+Monitor Clock Skew Stops The Soak And Records The Offset
+    Given A New Candidate Runner
+    When Rejection Is Tested    Inspect Skewed Rook
+    Then Should Be Equal    ${status}    FAIL
+    And Should Contain    ${message}    MON_CLOCK_SKEW
+    ${offsets}=    Get File    ${folder}/time-sync-sample-300.json
+    And Should Contain    ${offsets}    "skew": 0.08
 
 Rook Checks Three Replicas For Every Freshly Read Object
     Given A New Candidate Runner
@@ -58,6 +146,9 @@ Invalid Timing, Data, Image Or Placement Fails The Soak
     ...    corruption    Data changed
     ...    delay         Missed a complete sample
     ...    drift         Running digest changed
+    ...    restart       Core daemons restarted
+    ...    short-batch   Short I/O batch
+    ...    under-load    HEALTH_WARN
     ...    misplaced     Misplaced replicas
     ...    stale-map     Placement for a different object
         Given A New Candidate Runner    ${fault}
@@ -72,10 +163,18 @@ Rook Runs First And Only The Upgrade Can Be Skipped
     Then The Outcomes Should Be    PASS    PASS    SKIP    ${True}
 
 Reused Or Inconsistent Samples Cannot Qualify A Second Cluster
-    FOR    ${edit}    IN    copy-rook    same-cluster    wrong-client
-    ...    overlap    missing-time    repeat-time    repeat-object
+    FOR    ${edit}    ${cause}    IN
+    ...    copy-rook         Reused cluster
+    ...    same-cluster      Reused cluster
+    ...    wrong-client      Unexpected client
+    ...    overlap           timestamp
+    ...    missing-time      timestamp
+    ...    repeat-time       timestamp
+    ...    repeat-elapsed    Invalid elapsed time
+    ...    repeat-object     repeated object
+    ...    repeat-cycles     Unexpected cycles
         Given A New Candidate Runner
-        When Run Keyword And Expect Error    *cephadm evidence*    Simulate Cluster Sequence    edit=${edit}
+        When Run Keyword And Expect Error    *${cause}*cephadm evidence*    Simulate Cluster Sequence    edit=${edit}
         Then The Outcomes Should Be    PASS    FAIL    NOT RUN    ${False}
     END
 
@@ -102,8 +201,10 @@ Both Soaks And A Successful Upgrade Provide Live Evidence
     Given A New Candidate Runner
     When Simulate Cluster Sequence    stable
     Then The Outcomes Should Be    PASS    PASS    PASS    ${True}
-    And Should Be Equal As Integers    ${record}[evidence][rook][samples]    25
-    And Should Be Equal As Integers    ${record}[evidence][cephadm][elapsed]    7200
+    And Should Be Equal As Integers    ${record}[evidence][rook][samples]    37
+    And Should Be Equal As Integers    ${record}[evidence][cephadm][elapsed]    10800
+    And Should Be Equal As Integers    ${record}[evidence][rook][cycles]    9000
+    And Should Be Equal As Integers    ${record}[evidence][cephadm][cycles]    9000
     And Should Be Equal As Integers    ${record}[evidence][upgrade][samples]    1
     And Should Be True    $record['evidence']['rook']['last'] < $record['evidence']['cephadm']['first']
     And Should Be True    $record['evidence']['cephadm']['last'] < $record['evidence']['upgrade']['first']
@@ -132,8 +233,9 @@ Rejection Is Tested
     VAR    ${message}    ${error}    scope=TEST
 
 The Soak Is Simulated
-    ${elapsed}=    Simulate Soak
+    ${elapsed}    ${completed}=    Simulate Soak
     VAR    ${elapsed}    ${elapsed}    scope=TEST
+    VAR    ${completed}    ${completed}    scope=TEST
     ${samples}=    Get File    ${folder}/samples.jsonl
     VAR    ${samples}    ${{len($samples.splitlines())}}    scope=TEST
 
@@ -141,7 +243,7 @@ Each Sample Has Its Own Placement Check
     ${raw}=    Get File    ${folder}/samples.jsonl
     ${rows}=    Evaluate    [json.loads(line) for line in $raw.splitlines()]    modules=json
     ${mapped}=    Mapped Rook Objects
-    Length Should Be    ${mapped}    25
+    Length Should Be    ${mapped}    37
     Should Be Equal    ${mapped}    ${{[r["object"] for r in $rows]}}
     Should Be True    all(r["acting"] == [2, 0, 1] for r in $rows)
 

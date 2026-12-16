@@ -141,6 +141,7 @@ Later Candidate Dispatches Cannot Replace Pending Runs
     When The Workflow Is Loaded
     Then Dictionary Should Not Contain Key    ${workflow}    concurrency
     And Dictionary Should Not Contain Key    ${jobs}[qualify]    concurrency
+    And Should Be Equal As Integers    ${jobs}[qualify][timeout-minutes]    540
     ${upload}=    Evaluate    next(s for s in $jobs['qualify']['steps'] if s.get('uses', '').startswith('actions/upload-artifact@'))
     And Should Be Equal    ${upload}[with][name]    \${{ inputs.line }}-candidate-\${{ github.run_id }}-\${{ github.run_attempt }}
 

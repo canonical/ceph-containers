@@ -5,8 +5,8 @@ import json
 import re
 from zipfile import BadZipFile, ZipFile
 
-from ceph_release import (DIGEST, GITHUB_REPO, IMAGE_REPO, RELEASES,
-                          PromotionError, command, github, require)
+from ceph_release import (DIGEST, IMAGE_REPO, RELEASES, PromotionError,
+                          github, github_get, require)
 
 
 def retained_artifact(artifact_id, name, run_id, sha):
@@ -54,8 +54,7 @@ def check_results(record, line, attempt):
 
 def read_record(artifact_id, name, member, run_id, sha):
     artifact = retained_artifact(artifact_id, name, run_id, sha)
-    path = f"repos/{GITHUB_REPO}/actions/artifacts/{artifact_id}/zip"
-    data = command("gh", "api", path)
+    data = github_get(f"actions/artifacts/{artifact_id}/zip")
     require("sha256:" + sha256(data).hexdigest() == artifact["digest"],
             "evidence archive checksum mismatch")
     try:

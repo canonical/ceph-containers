@@ -35,6 +35,10 @@ class UpgradeFixture:
                      status_desc="running", container_image_digests=[running])
                 for kind, replicas in (("mon", 3), ("mgr", 2), ("osd", 3))
                 for node in cluster.nodes[:replicas]]
+        if fault == "missing-daemon":
+            rows.pop()
+        quorum = cluster.nodes[:2] if fault == "quorum" else cluster.nodes
+        up = 2 if fault == "osd-down" else 3
         self.replies = {
             ("copy", f"docker://{beta}", f"docker://{mirror}"): "",
             ("inspect", f"docker://{mirror}"): json.dumps(
@@ -44,9 +48,9 @@ class UpgradeFixture:
                 stable if fault == "wrong-image" else mirror,
             ("orch", "ps", "--refresh", "--format=json"): json.dumps(rows),
             ("quorum_status", "--format=json"): json.dumps(
-                dict(quorum_names=cluster.nodes)),
+                dict(quorum_names=quorum)),
             ("status", "--format=json"): json.dumps(dict(osdmap=dict(
-                num_osds=3, num_up_osds=3, num_in_osds=3))),
+                num_osds=3, num_up_osds=up, num_in_osds=3))),
         }
         return cluster, self.commands
 
