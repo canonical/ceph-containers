@@ -1,445 +1,62 @@
-name: Canary image testing
+name: Rehearse Candidate tests on one host
 
 on:
-  # Run test on each "PUSH" to release branches only.
-  push:
-    branches:
-      - 'main'
-      - 'stable/*'
-  # Run test on all PRs.
-  pull_request:
-  # Allows you to run this workflow manually for any internal branch from the Actions tab.
   workflow_dispatch:
+    inputs:
+      line:
+        description: Ceph release
+        type: choice
+        options: [tentacle, squid, quincy]
+        required: true
+      beta_run:
+        description: Run ID that published the current Beta
+        type: string
+        required: true
+      attempt:
+        description: Publication attempt
+        type: string
+        required: true
+        default: '1'
 
-defaults:
-  run:
-    # reference: https://docs.github.com/en/actions/reference/workflow-syntax-for-github-actions#using-a-specific-shell
-    shell: bash --noprofile --norc -eo pipefail -x {0}
+permissions:
+  contents: read
+  actions: read
 
 jobs:
-  promotion-registry-tests:
-    permissions:
-      contents: read
-    uses: ./.github/workflows/tentacle_promotion_registry_tests.yaml
-
-  build-rock:
-    runs-on: ubuntu-latest
+  qualify:
+    if: github.repository == 'canonical/ceph-containers' && github.ref == 'refs/heads/qualification/candidate/ceph-2177-soak-1c6522b'
+    runs-on: self-hosted-linux-amd64-noble-large
+    timeout-minutes: 540
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v3
-      - name: Setup LXD
-        uses: canonical/setup-lxd@v0.1.1
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          channel: 5.21/stable
-      - name: Install Rockcraft
-        run: sudo snap install rockcraft --classic --channel latest/edge
-      - name: Prepare Rock
-        uses: canonical/craft-actions/rockcraft-pack@main
-        id: rockcraft
-      - name: Add cephadm image label
-        run: scripts/add-oci-label ${{ steps.rockcraft.outputs.rock }} ceph True
-      - name: Verify the packed Tentacle rock advertises its adopted version
+          persist-credentials: false
+      - uses: ./.github/actions/setup-crane
+      - name: Verify Beta publication and select the Stable baseline
         env:
-          ROCK: ${{ steps.rockcraft.outputs.rock }}
+          GH_TOKEN: ${{ github.token }}
+          LINE: ${{ inputs.line }}
+          RUN: ${{ inputs.beta_run }}
+          ATTEMPT: ${{ inputs.attempt }}
         run: |
-          version=$(bash scripts/rock-version "$ROCK")
-          [[ $version == 20.* ]]
-      - uses: actions/upload-artifact@v4
+          mkdir "$RUNNER_TEMP/candidate"
+          python3 -B scripts/candidate.py "$LINE" "$RUN" "$ATTEMPT" "$RUNNER_TEMP/candidate/inputs.json"
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
-          name: rock
-          path: ${{ steps.rockcraft.outputs.rock }} 
-
-  flake8-lint:
-    runs-on: ubuntu-latest
-    name: Lint
-    steps:
-      - name: Check out source repository
-        uses: actions/checkout@v3
-      - name: Set up Python environment
-        uses: actions/setup-python@v4
-        with:
-          python-version: "3.10"
-      - name: flake8 Lint
-        uses: py-actions/flake8@v2
-
-
-  CephadmTest:
-    runs-on: ubuntu-24.04
-    needs: [build-rock, flake8-lint]
-    strategy:
-      matrix:
-        python-version: ["3.10"]
-
-    steps:
-      # Checks-out your repository under $GITHUB_WORKSPACE, so your job can access it
-      - uses: actions/checkout@v3
-      - name: clean unrequired files.
+          version: '0.13.10'
+      - name: Prepare the disposable host
         run: |
-          sudo rm -rf /usr/share/dotnet
-          sudo rm -rf /opt/ghc
-          sudo rm -rf "/usr/local/share/boost"
-          sudo rm -rf "$AGENT_TOOLSDIRECTORY"
-
-      - name: Download artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: rock
-
-      - name: set up python ${{ matrix.python-version }}
-        uses: actions/setup-python@v4
-        with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: install dependencies
-        run: ./scripts/deploy-helper.sh install_custom_runner_dependencies
-
-      - name: install and init lxd snap
+          test/robot/setup-beta-runner rook
+          test/robot/setup-beta-runner cephadm
+      - name: Run Rook, Cephadm and any same-series upgrade in order
         run: |
-          sudo snap install lxd
-          sudo lxd init --auto
-
-      - name: clean iptables legacy
-        run: |
-          for ipt in iptables iptables-legacy ip6tables ip6tables-legacy; do
-            sudo $ipt --flush || true
-            sudo $ipt --flush -t nat || true
-            sudo $ipt --delete-chain || true
-            sudo $ipt --delete-chain -t nat || true
-            sudo $ipt -P FORWARD ACCEPT || true
-            sudo $ipt -P INPUT ACCEPT || true
-            sudo $ipt -P OUTPUT ACCEPT || true
-          done
-          sudo systemctl reload snap.lxd.daemon
-          sleep 5
-
-      - name: Setup LXD machine
-        run: |
-          
-          ./test/scripts/cephadm_helper.sh setupLXDMachine
-          ./test/scripts/cephadm_helper.sh runOnHost cephadm0 install_apt 
-          ./test/scripts/cephadm_helper.sh runOnHost cephadm0 configure_insecure_registry
-
-      - name: Add storage to machine
-        run: |
-          ./test/scripts/cephadm_helper.sh add_storage_devices
-
-      - name: Bootstrap Cephadm
-        run: |
-          ./test/scripts/cephadm_helper.sh runOnHost cephadm0 deploy_cephadm localhost:5000/canonical/ceph:latest
-
-      - name: Deploy osd service 
-        run: |
-          ./test/scripts/cephadm_helper.sh runOnHost cephadm0 deploy_osd 
-          ./test/scripts/cephadm_helper.sh runOnHost cephadm0 wait_num_objs osd 3 
-
-      - name: Verify Ceph exporter and Prometheus scraping
-        run: |
-          ./test/scripts/cephadm_helper.sh runOnHost cephadm0 wait_for_ceph_exporter localhost:5000/canonical/ceph:latest
-
-      - name: Collect Cephadm canary diagnostics
-        if: failure()
-        continue-on-error: true
-        timeout-minutes: 3
-        run: |
-          ./test/scripts/cephadm_helper.sh runOnHost cephadm0 capture_canary_diagnostics localhost:5000/canonical/ceph:latest
-
-  RookTest:
-    needs: [build-rock, flake8-lint]
-    # Minikube action only works on Jammy. 
-    runs-on: ubuntu-22.04
-
-    steps:
-      # Checks-out your repository under $GITHUB_WORKSPACE, so your job can access it
-      - uses: actions/checkout@v3
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v2
-
-      - name: setup cluster resources
-        uses: ./.github/workflows/canary-test-config
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: validate-yaml
-        run: |
-          cd rook
-          ./tests/scripts/github-action-helper.sh validate_yaml
-
-      - name: use local disk and create partitions for osds
-        run: |
-          cd rook
-          if sudo lsblk --paths | awk '/14G/ || /64G/ { found=1 } END { exit !found }'; then
-            ./tests/scripts/github-action-helper.sh use_local_disk
-            ./tests/scripts/github-action-helper.sh create_partitions_for_osds
-          else
-            loop_devices=()
-            for i in 1 2; do
-              sudo dd if=/dev/zero of="$HOME/rook-osd-${i}.img" bs=1M seek=6144 count=0
-              loop_device="$(sudo losetup --find --show "$HOME/rook-osd-${i}.img")"
-              loop_devices+=("${loop_device##*/}")
-            done
-            printf 'ALLOW_LOOP_DEVICES=true\n' >> "$GITHUB_ENV"
-            printf -v rook_devices '%s,' "${loop_devices[@]/#/\/dev\/}"
-            printf 'ROOK_CEPH_DEVICES=%s\n' "${rook_devices%,}" >> "$GITHUB_ENV"
-            sudo lsblk
-          fi
-
-      - name: Download artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: rock
-
-      - name: Load image and load to registry
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y skopeo
-          ls
-          rock_file=$(ls *.rock | head -1)
-          docker run -d -p 5000:5000 --restart=always --name registry registry:2
-          sleep 10
-          skopeo --insecure-policy copy \
-            --dest-tls-verify=false \
-            oci-archive:$rock_file \
-            docker://localhost:5000/canonical/ceph:latest
-          skopeo inspect --tls-verify=false docker://localhost:5000/canonical/ceph:latest | jq -e '.Labels.ceph == "True"'
-          echo $'[registries.insecure]\nregistries = ["localhost:5000"]' | sudo tee -a /etc/containers/registries.conf
-
-      # Rook >=1.19 splits CSI into a standalone ceph-csi-operator. The
-      # rook-ceph-operator's reconcile blocks on csi.ceph.io/v1 CRDs
-      # (OperatorConfig, CephConnection); install them up front.
-      - name: install ceph-csi-operator CRDs
-        run: kubectl create -f rook/deploy/examples/csi-operator.yaml
-
-      - name: deploy cluster
-        run: ./scripts/deploy-helper.sh deploy_cluster rook/ceph:v1.19.11 localhost:5000/canonical/ceph:latest
-
-      - name: wait for prepare pod
-        run: cd rook ; tests/scripts/github-action-helper.sh wait_for_prepare_pod 2 ; sleep 100
-
-      # Rook v1.19 changed validate_cluster.sh's rgw probe to select pods
-      # by `rgw=$OBJECT_STORE_NAME` and hardcodes `store-a` when called
-      # with daemon=all. We deploy object-test.yaml whose CephObjectStore
-      # is named `my-store`, so the default selector misses and the rgw
-      # wait times out. Validate non-rgw daemons via the helper, then
-      # wait on the rgw deployment directly using its app= label.
-      - name: wait for ceph to be ready
-        run: |
-          cd rook
-          tests/scripts/github-action-helper.sh wait_for_ceph_to_be_ready 'osd,mds,rbd_mirror,fs_mirror,nfs' 2
-          kubectl -n rook-ceph rollout status deployment/rook-ceph-rgw-my-store-a --timeout=360s
-
-      - name: wait for ceph mgr to be ready
-        run: |
-          cd rook
-          toolbox=$(kubectl get pod -l app=rook-ceph-tools -n rook-ceph -o jsonpath='{.items[*].metadata.name}')
-          timeout 15 sh -c "until kubectl -n rook-ceph exec $toolbox -- ceph mgr dump -f json|jq --raw-output .active_addr|grep -Eosq \"(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\" ; do sleep 1 && echo 'waiting for the manager IP to be available'; done"
-          mgr_raw=$(kubectl -n rook-ceph exec $toolbox -- ceph mgr dump -f json|jq --raw-output .active_addr)
-          timeout 60 sh -c "until kubectl -n rook-ceph exec $toolbox -- curl --silent --show-error ${mgr_raw%%:*}:9283; do echo 'waiting for mgr prometheus exporter to be ready' && sleep 1; done"
-
-      - name: test external script create-external-cluster-resources.py
-        run: |
-          cd rook
-          toolbox=$(kubectl get pod -l app=rook-ceph-tools -n rook-ceph -o jsonpath='{.items[*].metadata.name}')
-          kubectl -n rook-ceph exec $toolbox -- mkdir -p /etc/ceph/test-data
-          # Rook v1.19 moved test fixtures: tests/ceph-status-out ->
-          # tests/external-cluster/ceph-status-out and added a required
-          # external-config.ini sibling.
-          kubectl -n rook-ceph cp tests/external-cluster/ceph-status-out $toolbox:/etc/ceph/test-data/
-          kubectl -n rook-ceph cp tests/external-cluster/external-config.ini $toolbox:/etc/ceph/
-          kubectl -n rook-ceph cp deploy/examples/create-external-cluster-resources.py $toolbox:/etc/ceph
-          kubectl -n rook-ceph cp deploy/examples/create-external-cluster-resources-tests.py $toolbox:/etc/ceph
-          timeout 10 sh -c "until kubectl -n rook-ceph exec $toolbox -- python3 /etc/ceph/create-external-cluster-resources.py --rbd-data-pool-name replicapool; do echo 'waiting for script to succeed' && sleep 1; done"
-          # print existing client auth
-          kubectl -n rook-ceph exec $toolbox -- ceph auth ls
-
-      - name: test re-running of external script should result in same output
-        run: |
-          toolbox=$(kubectl get pod -l app=rook-ceph-tools -n rook-ceph -o jsonpath='{.items[*].metadata.name}')
-          kubectl -n rook-ceph exec $toolbox -- python3 /etc/ceph/create-external-cluster-resources.py --rbd-data-pool-name=replicapool | tee output1.txt
-          kubectl -n rook-ceph exec $toolbox -- python3 /etc/ceph/create-external-cluster-resources.py --rbd-data-pool-name=replicapool | tee output2.txt
-          if cmp output1.txt output2.txt; then
-            echo "files have same output"
-            rm output1.txt
-            rm output2.txt
-          else
-            echo "re-run with same flags changed the output, result in failure"
-            rm output1.txt
-            rm output2.txt
-            exit 1
-          fi
-
-      - name: dry run external script create-external-cluster-resources.py
-        run: |
-          cd rook
-          toolbox=$(kubectl get pod -l app=rook-ceph-tools -n rook-ceph -o jsonpath='{.items[*].metadata.name}')
-          kubectl -n rook-ceph exec $toolbox -- python3 /etc/ceph/create-external-cluster-resources.py --rbd-data-pool-name=replicapool --dry-run
-
-      - name: test external script create-external-cluster-resources.py if users already exist with different caps
-        run: |
-          cd rook
-          toolbox=$(kubectl get pod -l app=rook-ceph-tools -n rook-ceph -o jsonpath='{.items[*].metadata.name}')
-          # update client.csi-rbd-provisioner.1 csi user caps
-          # print client.csi-rbd-provisioner.1 user before update
-          kubectl -n rook-ceph exec $toolbox -- ceph auth get client.csi-rbd-provisioner.1
-          kubectl -n rook-ceph exec $toolbox -- ceph auth caps client.csi-rbd-provisioner.1 mon 'profile rbd, allow command "osd ls"' osd 'profile rbd' mgr 'allow rw'
-          # print client.csi-rbd-provisioner.1 user after update
-          kubectl -n rook-ceph exec $toolbox -- ceph auth get client.csi-rbd-provisioner.1
-          kubectl -n rook-ceph exec $toolbox -- python3 /etc/ceph/create-external-cluster-resources.py --rbd-data-pool-name replicapool
-          # print client.csi-rbd-provisioner.1 user after running script
-          kubectl -n rook-ceph exec $toolbox -- ceph auth get client.csi-rbd-provisioner.1
-
-      - name: run external script create-external-cluster-resources.py unit tests
-        run: |
-          cd rook
-          kubectl -n rook-ceph exec $(kubectl get pod -l app=rook-ceph-tools -n rook-ceph -o jsonpath='{.items[0].metadata.name}') -- python3 -m unittest /etc/ceph/create-external-cluster-resources-tests.py
-
-      - name: wait for the subvolumegroup to be created
-        run: |
-          cd rook
-          toolbox=$(kubectl get pod -l app=rook-ceph-tools -n rook-ceph -o jsonpath='{.items[*].metadata.name}')
-          timeout 60 sh -c "until kubectl -n rook-ceph exec $toolbox -- ceph fs subvolumegroup ls myfs|jq .[0].name|grep -q "group-a"; do sleep 1 && echo 'waiting for the subvolumegroup to be created'; done"
-
-      - name: test subvolumegroup validation
-        run: |
-          cd rook
-          toolbox=$(kubectl get pod -l app=rook-ceph-tools -n rook-ceph -o jsonpath='{.items[*].metadata.name}')
-          # pass the correct subvolumegroup and cephfs_filesystem flag name
-          kubectl -n rook-ceph exec $toolbox -- python3 /etc/ceph/create-external-cluster-resources.py --rbd-data-pool-name replicapool --subvolume-group group-a --cephfs-filesystem-name myfs
-          # pass the subvolumegroup name which doesn't exist
-          kubectl -n rook-ceph exec $toolbox -- python3 /etc/ceph/create-external-cluster-resources.py --rbd-data-pool-name replicapool --subvolume-group false-test-subvolume-group
-
-      - name: dry run test skip monitoring endpoint
-        run: |
-          cd rook
-          toolbox=$(kubectl get pod -l app=rook-ceph-tools -n rook-ceph -o jsonpath='{.items[*].metadata.name}')
-          kubectl -n rook-ceph exec $toolbox -- python3 /etc/ceph/create-external-cluster-resources.py --rbd-data-pool-name=replicapool --dry-run --skip-monitoring-endpoint
-
-      - name: test of rados namespace
-        run: |
-          cd rook
-          kubectl create -f deploy/examples/radosnamespace.yaml
-          toolbox=$(kubectl get pod -l app=rook-ceph-tools -n rook-ceph -o jsonpath='{.items[*].metadata.name}')
-          timeout 60 sh -c "until kubectl -n rook-ceph exec $toolbox -- rbd namespace ls replicapool --format=json|jq .[0].name|grep -q "namespace-a"; do sleep 1 && echo 'waiting for the rados namespace to be created'; done"
-          kubectl delete -f deploy/examples/radosnamespace.yaml
-
-      - name: test rados namespace validation
-        run: |
-          cd rook
-          toolbox=$(kubectl get pod -l app=rook-ceph-tools -n rook-ceph -o jsonpath='{.items[*].metadata.name}')
-          # create `radosnamespace1` rados-namespace for `replicapool` rbd data-pool
-          kubectl -n rook-ceph exec $toolbox -- rbd namespace create replicapool/radosnamespace1
-          kubectl -n rook-ceph exec $toolbox -- python3 /etc/ceph/create-external-cluster-resources.py --rbd-data-pool-name replicapool --rados-namespace radosnamespace1
-           # test the rados namespace which not exit for replicapool(false testing)
-          if output=$(kubectl -n rook-ceph exec $toolbox -- python3 /etc/ceph/create-external-cluster-resources.py --rbd-data-pool-name replicapool --rados-namespace false-test-namespace); then
-            echo "unexpectedly succeeded after passing the wrong rados namespace: $output"
-            exit 1
-          else
-            echo "script failed because wrong rados namespace was passed"
-          fi
-
-      - name: test external script with restricted_auth_permission flag and without having cephfs_filesystem flag
-        run: |
-          cd rook
-          toolbox=$(kubectl get pod -l app=rook-ceph-tools -n rook-ceph -o jsonpath='{.items[*].metadata.name}')
-          kubectl -n rook-ceph exec $toolbox -- python3 /etc/ceph/create-external-cluster-resources.py --rbd-data-pool-name replicapool --k8s-cluster-name rookstorage --restricted-auth-permission true
-
-      - name: test external script with restricted_auth_permission flag
-        run: |
-          cd rook
-          toolbox=$(kubectl get pod -l app=rook-ceph-tools -n rook-ceph -o jsonpath='{.items[*].metadata.name}')
-          kubectl -n rook-ceph exec $toolbox -- python3 /etc/ceph/create-external-cluster-resources.py --cephfs-filesystem-name myfs --rbd-data-pool-name replicapool --k8s-cluster-name rookstorage --restricted-auth-permission true
-
-      - name: test the upgrade flag
-        run: |
-          cd rook
-          toolbox=$(kubectl get pod -l app=rook-ceph-tools -n rook-ceph -o jsonpath='{.items[*].metadata.name}')
-          # print existing client auth
-          kubectl -n rook-ceph exec $toolbox -- ceph auth ls
-          # update the existing non-restricted client auth with the new ones
-          kubectl -n rook-ceph exec $toolbox -- python3 /etc/ceph/create-external-cluster-resources.py --upgrade
-          # print upgraded client auth
-          kubectl -n rook-ceph exec $toolbox -- ceph auth ls
-
-      - name: test the upgrade flag for restricted auth user
-        run: |
-          cd rook
-          toolbox=$(kubectl get pod -l app=rook-ceph-tools -n rook-ceph -o jsonpath='{.items[*].metadata.name}')
-          # print existing client auth
-          kubectl -n rook-ceph exec $toolbox -- ceph auth get client.csi-rbd-node-rookstorage-replicapool
-          # restricted auth user need to provide --rbd-data-pool-name,
-          #  --k8s-cluster-name and --run-as-user flag while upgrading
-          kubectl -n rook-ceph exec $toolbox -- python3 /etc/ceph/create-external-cluster-resources.py --upgrade --rbd-data-pool-name replicapool --k8s-cluster-name rookstorage  --run-as-user client.csi-rbd-node-rookstorage-replicapool
-          # print upgraded client auth
-          kubectl -n rook-ceph exec $toolbox -- ceph auth get client.csi-rbd-node-rookstorage-replicapool
-
-      # The CephObjectStore is named `my-store`, so its RGW realm,
-      # zonegroup and zone are all `my-store`. Without explicit
-      # --rgw-realm-name/-zonegroup-name/-zone-name, create-external-
-      # cluster-resources.py creates `rgw-admin-ops-user` in the empty
-      # default zone, and the admin-ops API call against the `my-store`
-      # endpoint returns 403 (unknown user). Pass the store name to all
-      # validations against the in-cluster RGW.
-      - name: validate-rgw-endpoint
-        run: |
-          cd rook
-          rgw_endpoint=$(kubectl get service -n rook-ceph -l rgw=my-store | awk '/rgw/ {print $3":80"}')
-          toolbox=$(kubectl get pod -l app=rook-ceph-tools -n rook-ceph -o jsonpath='{.items[*].metadata.name}')
-          rgw_args="--rgw-realm-name my-store --rgw-zonegroup-name my-store --rgw-zone-name my-store"
-          # pass the valid rgw-endpoint of same ceph cluster
-          timeout 15 sh -c "until kubectl -n rook-ceph exec $toolbox -- python3 /etc/ceph/create-external-cluster-resources.py --rbd-data-pool-name replicapool --rgw-endpoint $rgw_endpoint $rgw_args 2> output.txt; do sleep 1 && echo 'waiting for the rgw endpoint to be validated'; done"
-          tests/scripts/github-action-helper.sh check_empty_file output.txt
-          rm -f output.txt
-          # pass the invalid rgw-endpoint of different ceph cluster
-          timeout 15 sh -c "until kubectl -n rook-ceph exec $toolbox -- python3 /etc/ceph/create-external-cluster-resources.py --rbd-data-pool-name replicapool --rgw-endpoint 10.108.96.128:80 $rgw_args 2> output.txt; do sleep 1 && echo 'waiting for the rgw endpoint to be validated'; done"
-          if [ -s output.txt ]; then
-            echo "script run completed with stderr error after passing the wrong rgw-endpoint: $output"
-            rm -f output.txt
-          else
-            echo "no stderr error even when wrong endpoint was provided"
-            rm -f output.txt
-            exit 1
-          fi
-          # pass the valid rgw-endpoint of same ceph cluster with --rgw-tls-cert-path
-          timeout 15 sh -c "until kubectl -n rook-ceph exec $toolbox -- python3 /etc/ceph/create-external-cluster-resources.py --rbd-data-pool-name replicapool --rgw-endpoint $rgw_endpoint $rgw_args --rgw-tls-cert-path my-cert 2> output.txt; do sleep 1 && echo 'waiting for the rgw endpoint to be validated'; done"
-          tests/scripts/github-action-helper.sh check_empty_file output.txt
-          rm -f output.txt
-          # pass the valid rgw-endpoint of same ceph cluster with --rgw-skip-tls
-          timeout 15 sh -c "until kubectl -n rook-ceph exec $toolbox -- python3 /etc/ceph/create-external-cluster-resources.py --rbd-data-pool-name replicapool --rgw-endpoint $rgw_endpoint $rgw_args --rgw-skip-tls true 2> output.txt; do sleep 1 && echo 'waiting for the rgw endpoint to be validated'; done"
-          tests/scripts/github-action-helper.sh check_empty_file output.txt
-          rm -f output.txt
-
-      - name: validate multisite
-        run: |
-          cd rook
-          toolbox=$(kubectl get pod -l app=rook-ceph-tools -n rook-ceph -o jsonpath='{.items[*].metadata.name}')
-          # create realm
-          kubectl -n rook-ceph exec $toolbox -- radosgw-admin realm create --rgw-realm=realm1
-          # pass correct realm
-          kubectl -n rook-ceph exec $toolbox -- python3 /etc/ceph/create-external-cluster-resources.py --rbd-data-pool-name replicapool --rgw-realm-name realm1
-          # pass wrong realm
-          if output=$(kubectl -n rook-ceph exec $toolbox -- python3 /etc/ceph/create-external-cluster-resources.py --rbd-data-pool-name replicapool --rgw-realm-name realm3); then
-            echo "script run completed with stderr error after passing the wrong realm: $output"
-          else
-            echo "script failed because wrong realm was passed"
-          fi
-
-      - name: test enable v2 mon port
-        run: |
-          cd rook
-          toolbox=$(kubectl get pod -l app=rook-ceph-tools -n rook-ceph -o jsonpath='{.items[*].metadata.name}')
-          kubectl -n rook-ceph exec $toolbox -- python3 /etc/ceph/create-external-cluster-resources.py --rbd-data-pool-name replicapool --v2-port-enable
-
-      - name: check-ownerreferences
-        run: cd rook; tests/scripts/github-action-helper.sh check_ownerreferences
-
-      - name: test osd removal jobs
-        run: ./scripts/test-osd-removal.sh
-
-      - name: collect common logs
+          # Refresh libvirt and KVM group membership for this process.
+          sudo -u "$USER" env "HOME=$HOME" "PATH=$PATH" \
+            uv run --no-project --with-requirements test/robot/requirements-cephadm-smoke.txt \
+            python -B test/robot/run_candidate.py "$RUNNER_TEMP/candidate"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
-        uses: ./.github/workflows/collect-logs
         with:
-          name: canary
-        
-      - name: consider debugging
-        uses: lhotari/action-upterm@v1
-        if: failure()
+          name: ${{ inputs.line }}-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate
+          if-no-files-found: warn
