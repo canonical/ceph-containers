@@ -241,7 +241,11 @@ class CandidateFixture:
         probe = soak.CandidateSoak()
         probe.client = ("cephadm" if folder.name in ("cephadm", "upgrade")
                         else "rook")
-        probe.io = self._rook(folder) if probe.client == "rook" else Mock()
+        if probe.client == "rook":
+            probe.io = self._rook(folder)
+        else:
+            self.cephadm = Mock(nodes=["cephadm-0"], image="ceph@" + PIN)
+            probe.io = soak.Cephadm(self.cephadm)
         probe.fsid = folder.name
         probe.io.inspect = Mock(return_value=(probe.fsid, PIN))
         probe.io.daemons = probe.daemons = {"mon.a": "original"}
@@ -255,7 +259,7 @@ class CandidateFixture:
                       pgmap={"pgs_by_state": [{"state_name": "active+clean"}]})
         if self.fault == "under-load":
             status["health"]["status"] = "HEALTH_WARN"
-        probe.io.workload = lambda *_: dict(cycles=count, status=status)
+        batch = dict(cycles=count, status=status)
         probe.io.write = lambda name: self.objects.setdefault(name, name)
         probe.io.read = self.objects.get
         probe.io.remove = self.objects.pop
@@ -299,6 +303,25 @@ class CandidateFixture:
             finish_checkpoint()
 
         clock.sleep.side_effect = advance
+        if probe.client == "cephadm" and self.fault == "slow-client-startup":
+            def shell_batch(*args, **kwargs):
+                # Launching cephadm shell for every batch took about 33s.
+                advance(33)
+                return json.dumps(batch)
+
+            def client_command(node, engine, action, *args, **kwargs):
+                if action == "run":
+                    advance(9)
+                if action == "exec":
+                    advance(25)
+                    return json.dumps(batch)
+                return ""
+
+            self.cephadm.container.side_effect = shell_batch
+            self.cephadm.node.side_effect = client_command
+        else:
+            probe.io.workload = lambda *_: batch
+
         with patch.object(soak, "time", clock):
             offset = 12000 * (1 + len(self.calls))
             clock.time.side_effect = lambda: offset + clock.now
@@ -314,6 +337,10 @@ class CandidateFixture:
                   patch.object(soak, "ThreadPoolExecutor",
                                return_value=executor)):
                 return probe.exercise_the_cluster("ceph@" + PIN)
+
+    @keyword
+    def cephadm_workload_commands(self):
+        return [call.args for call in self.cephadm.node.call_args_list]
 
     def _edit_cephadm_samples(self, edit):
         path = self.output / "cephadm" / "samples.jsonl"

@@ -1,5 +1,6 @@
 """Run the same timed RADOS workload on the two live Beta fixtures."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 from ipaddress import IPv4Address
 import json
 from pathlib import Path
@@ -21,6 +22,7 @@ from rook_smoke import TOOLBOX, healthy, require  # noqa: E402
 
 
 PROGRAM = Path(__file__).with_name("candidate_io.py").read_text()
+WORKLOAD_CONTAINER = "candidate-workload"
 # BusyBox 1.37.0-musl, linux/amd64. The server never sets the clock.
 NTP_IMAGE = (
     "public.ecr.aws/docker/library/busybox@sha256:"
@@ -54,9 +56,27 @@ class Cephadm:
         self.disk = status["pgmap"]["bytes_used"]
         return status["fsid"], digest
 
+    @contextmanager
+    def workload_session(self):
+        c = self.cluster
+        seed = c.nodes[0]
+        c.node(seed, "docker", "run", "--detach", "--pull=never",
+               "--name", WORKLOAD_CONTAINER, "--network", "host",
+               "--mount", "type=bind,src=/etc/ceph/ceph.conf,"
+               "dst=/etc/ceph/ceph.conf,readonly",
+               "--mount", "type=bind,src=/etc/ceph/ceph.client.admin.keyring,"
+               "dst=/etc/ceph/ceph.client.admin.keyring,readonly",
+               "--entrypoint", "/usr/bin/sleep", c.image, "infinity")
+        try:
+            yield
+        finally:
+            c.node(seed, "docker", "rm", "--force", WORKLOAD_CONTAINER)
+
     def workload(self, fsid, prefix):
-        return json.loads(self.cluster.container(
-            "python3", "-c", PROGRAM, "smoke-rbd", fsid, prefix, timeout=50))
+        c = self.cluster
+        return json.loads(c.node(
+            c.nodes[0], "docker", "exec", WORKLOAD_CONTAINER, "python3", "-c",
+            PROGRAM, "smoke-rbd", fsid, prefix, timeout=50))
 
     def remove(self, name):
         self.cluster.container("rados", "-p", "smoke-rbd", "rm", name)
@@ -81,6 +101,9 @@ class Rook:
         self.write = cluster.write_test_object
         self.read = cluster.read_test_object
         self.placement = cluster.verify_object_placement
+
+    def workload_session(self):
+        return nullcontext()
 
     def workload(self, fsid, prefix):
         return json.loads(self.cluster._kubectl(
@@ -207,10 +230,11 @@ class CandidateSoak:
     @keyword
     def exercise_the_cluster(self, image):
         completed = 0
-        self.start = time.monotonic()
         # Keep the 30-second batches running during slower Cephadm refreshes.
         # Join the checkpoint worker before the final readback or teardown.
-        with ThreadPoolExecutor(max_workers=1) as worker:
+        with (self.io.workload_session(),
+              ThreadPoolExecutor(max_workers=1) as worker):
+            self.start = time.monotonic()
             checkpoint = None
             for due in range(0, DURATION + 1, WINDOW):
                 self._wait_for_window(due)
@@ -236,8 +260,10 @@ class CandidateSoak:
                 count = result["cycles"]
                 require(count == CYCLES, f"Short I/O batch at {due}s: {count}")
                 completed += count
+                elapsed = time.monotonic() - self.start - due
                 logger.info(f"{due}s: HEALTH_OK under load, "
-                            f"{completed} verified cycles complete")
+                            f"{completed} verified cycles complete "
+                            f"({elapsed:.1f}s after scheduled start)")
         self.verify_cluster_and_data(image, f"sample-{DURATION}", completed)
         return time.monotonic() - self.start, completed
 
