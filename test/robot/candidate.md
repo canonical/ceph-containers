@@ -52,7 +52,9 @@ uv run --no-project --with-requirements test/robot/requirements-cephadm-smoke.tx
 2. Cephadm runs on three fresh LXD VMs. The first VM pulls the fixture
    registry from Amazon ECR Public. If the pull fails, it tries the same
    pinned manifest at `mirror.gcr.io`. Both tests use the same Beta digest.
-   Each runs the same three-hour workload once healthy.
+   Cephadm starts one client container from that image before the soak
+   and reuses it for each batch. Each cluster runs the same three-hour
+   workload once healthy.
 3. If available, start a new Cephadm cluster on same-series Stable, write
    data, upgrade to Beta and check old and new data. Check `<line>-stable`
    and `<line>-stable-amd64`. Skip only when both are absent or Stable

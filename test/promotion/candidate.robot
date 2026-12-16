@@ -120,6 +120,15 @@ Slow Cephadm Checkpoints Leave All Workload Batches Intact
     And Should Be Equal As Integers    ${record}[evidence][cephadm][samples]    37
     And Should Be Equal As Integers    ${record}[evidence][cephadm][cycles]    9000
 
+Cephadm Reuses One Pinned Client For The Entire Soak
+    Given A New Candidate Runner    slow-client-startup
+    When Simulate Cluster Sequence
+    Then The Outcomes Should Be    PASS    PASS    SKIP    ${True}
+    And Should Be Equal As Integers    ${record}[evidence][cephadm][cycles]    9000
+    ${commands}=    And Cephadm Workload Commands
+    And Should Be True    [command[2] for command in $commands] == ['run'] + ['exec'] * 360 + ['rm']
+    And Should Contain    ${commands}[0]    ${record}[image]
+
 An Unfinished Cephadm Checkpoint Stops The Soak Before The Next Checkpoint
     Given A New Candidate Runner    overdue-checkpoint
     When Run Keyword And Expect Error    *Checkpoint at 0s still running at 300s*    Simulate Cluster Sequence
