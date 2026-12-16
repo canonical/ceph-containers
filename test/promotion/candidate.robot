@@ -134,6 +134,15 @@ An Unfinished Cephadm Checkpoint Stops The Soak Before The Next Checkpoint
     When Run Keyword And Expect Error    *Checkpoint at 0s still running at 300s*    Simulate Cluster Sequence
     Then The Outcomes Should Be    PASS    FAIL    NOT RUN    ${False}
 
+All Three Rook VMs Cache The Exact Candidate Images
+    Given A New Candidate Runner
+    ${image}    ${pulls}=    When Simulate Candidate Image Preload    squid
+    Then Length Should Be    ${pulls}    6
+    FOR    ${node}    IN    beta    beta-m02    beta-m03
+        And Should Be True    ($node, "sudo docker pull " + $image) in $pulls
+        And Should Be True    ($node, "sudo docker pull docker.io/rook/ceph:v1.19.11") in $pulls
+    END
+
 Both Rook Workers Must Follow The Private Clock Before Deployment
     Given A New Candidate Runner
     When Check Rook Clocks    192.168.39.1    2    -9.2ms

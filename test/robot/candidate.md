@@ -41,9 +41,11 @@ uv run --no-project --with-requirements test/robot/requirements-cephadm-smoke.tx
   python -B test/robot/run_candidate.py "$out"
 ```
 
-1. Rook runs on three Kubernetes VMs. The control plane pulls a pinned
-   BusyBox image from Amazon ECR Public and serves its clock on its private IP
-   (UDP 123). The two workers use systemd-timesyncd every 16 seconds.
+1. Rook runs on three Kubernetes VMs. Each VM pulls the verified Ceph digest
+   and selected Rook operator image before cluster deployment begins.
+   See `image-pull-*.log` for the download results. The control plane pulls a
+   pinned BusyBox image from Amazon ECR Public and serves its clock on its
+   private IP (UDP 123). The two workers use systemd-timesyncd every 16 seconds.
    Each needs two replies and an offset below 10 ms before deployment.
    See `clock-*.txt` for the initial readings. A monitor clock warning
    fails the soak and triggers a `ceph time-sync-status` diagnostic.
