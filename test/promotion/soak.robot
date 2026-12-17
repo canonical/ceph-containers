@@ -87,6 +87,14 @@ Only The Active Testflinger Reservation Can Start A Soak
     Then Should Be Equal    ${host}    ubuntu@192.0.2.1
     And Should Not Be Empty    ${expiry}
 
+Host Maintenance Cannot Restart A Soak Or Replace Its Reports
+    Given A Week On Testflinger
+    ${options}=    When Soak Unit Options
+    Then Should Contain    ${options}    --property=RefuseManualStop=yes
+    And Should Contain    ${options}    --property=ConditionPathExists=!$dir/output.xml
+    And Should Contain    ${options}    --property=ConditionPathExists=!$dir/rounds.jsonl
+    And Should Contain    ${options}    --property=RuntimeMaxSec=$runtime
+
 Unusable Reservations Cannot Start A Soak
     FOR    ${state}    ${seconds}    ${job}    IN
     ...    complete     604800    same

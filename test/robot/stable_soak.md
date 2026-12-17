@@ -189,6 +189,11 @@ Review `rounds.jsonl`, `round-*.jsonl`, `output.xml`, `report.html` and
 `log.html`. Require at least one complete round, successful teardown and
 `overall=PASS`. A missing final record means the run is incomplete.
 
+The soak unit refuses manual stops and restarts. This prevents Ubuntu's
+`needrestart` from interrupting the run during package updates. The lease
+timeout still applies. A second start cannot overwrite an existing
+`output.xml` or `rounds.jsonl`.
+
 If the lab needs the host early, interrupt Robot once with
 `sudo systemctl kill --kill-who=main --signal=SIGINT ceph-soak-$JOB-$LINE`
 on the runner. Allow cleanup and the final transfer to finish before

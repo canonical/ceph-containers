@@ -90,8 +90,12 @@ python3 -m venv "$dir/venv"
 "$dir/venv/bin/pip" install -r test/robot/requirements-cephadm-smoke.txt
 runtime=$(( $(date -d "$expiry" +%s) - $(date +%s) - 600 ))
 test "$runtime" -gt 14400
+# Keep needrestart from interrupting Robot. Check both files on every start.
 systemd-run --unit="$unit" --working-directory="$PWD" \\
     --property=RuntimeMaxSec="$runtime" --property=UMask=0077 \\
+    --property=RefuseManualStop=yes \\
+    --property="ConditionPathExists=!$dir/output.xml" \\
+    --property="ConditionPathExists=!$dir/rounds.jsonl" \\
     --setenv=PATH="$PATH" --setenv=HOME=/root \\
     "$dir/venv/bin/python" -Bu -m robot --outputdir "$dir" \\
     -v "JOB:$job" -v "EXPIRES:$expiry" -v "LINE:$3" -v "UPSTREAM:$4" \\

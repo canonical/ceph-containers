@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import signal
 import ssl
@@ -290,6 +291,12 @@ esac
                         "ubuntu@192.0.2.1", destination, *args],
                        check=True, env=env, timeout=15)
         return str(destination / job)
+
+    @keyword
+    def soak_unit_options(self):
+        command = start_stable.START.split("\nsystemd-run ", 1)[1]
+        args = shlex.split(command.replace("\\\n", " "))
+        return args[:args.index("$dir/venv/bin/python")]
 
     @keyword
     def check_lease(self, state, seconds, job="same"):
