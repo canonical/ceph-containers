@@ -18,8 +18,8 @@ from CephadmSteps import CephadmSteps
 from candidate_io import CYCLES, DURATION, WINDOW
 from cephadm_fixture import (BETA_RELEASES, GIB, IMAGE_MANIFESTS, WORK,
                              Cluster, beta_target_digest, wait_for)
+from soak_evidence import verify_samples
 from soak_log import SoakLog
-from run_candidate import verify_samples
 
 
 class SoakCluster(Cluster):

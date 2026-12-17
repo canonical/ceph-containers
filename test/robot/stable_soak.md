@@ -7,6 +7,24 @@ that cluster ID, daemon inventory and ROCK digest. The test never publishes
 an image. It covers the Cephadm path through Candidate. Rook needs a separate
 Kubernetes cluster.
 
+## Weekly Stable review
+
+The planned review window is **Monday at 10:47 IST** (05:17 UTC,
+`17 5 * * 1`). CEPH-2184 will enable it once the multi-day checks,
+approval and rollback process are ready. This suite runs on demand.
+It does not schedule releases or write Stable tags.
+
+For each release, link the verified Candidate publication to the exact
+digest exercised throughout qualification. Retain the complete Cephadm
+and Rook evidence, including failures, interruptions and cleanup. Recheck
+the Candidate digest at review time. If it has changed, qualify the new
+digest before considering it for Stable. A rehearsal using Beta cannot
+qualify a release.
+
+Before cutover, record the previous Stable digest, verify rollback, obtain
+approval for the tested digest and retire competing writers. Leave `latest`
+unchanged. Missing evidence or approval leaves Stable untouched.
+
 ## Check the suite locally
 
 From the repository root, install [the offline prerequisites](../promotion/README.md).

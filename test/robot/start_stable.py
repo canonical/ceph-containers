@@ -18,7 +18,7 @@ FILES = [
     "test/robot/" + name for name in
     ("StableSoak.py", "stable_soak.robot", "soak_log.py", "CandidateSoak.py",
      "CandidateUpgrade.py", "CephadmSteps.py", "cephadm_fixture.py",
-     "run_candidate.py", "candidate_io.py", "requirements-cephadm-smoke.txt",
+     "soak_evidence.py", "candidate_io.py", "requirements-cephadm-smoke.txt",
      "setup-beta-runner")
 ] + ["test/scripts/rook_smoke.py", "scripts/ceph_release.py",
      "scripts/edge_publisher.py", "scripts/quincy_inventory.py"]
