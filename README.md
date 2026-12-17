@@ -51,7 +51,8 @@ or `latest`.
 ### Beta qualification (amd64)
 
 The [Beta workflow](.github/workflows/promote_beta.yaml) checks Tentacle,
-Squid and Quincy every six hours. Each release uses its own Edge publisher.
+Squid and Quincy daily at 18:47 IST (13:17 UTC). Each release uses its own
+Edge publisher. If Edge already matches Beta, it skips tests and publication.
 The [two Beta tests](test/robot/beta.robot) deploy the same pinned image
 on three Cephadm hosts and three Kubernetes nodes with Rook. Both must
 pass before the writer can move that release's Beta aliases.

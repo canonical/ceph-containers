@@ -60,7 +60,7 @@ on the LXD host. CI does not enable retention.
 
 ## GitHub Actions
 
-`Cephadm image feature smoke` runs on `self-hosted-linux-amd64-noble-large`.
+`Manual · Cephadm feature smoke` runs on `self-hosted-linux-amd64-noble-large`.
 It can be dispatched directly with an explicit public image reference or
 called as a read-only reusable workflow. The [Beta suite](robot/beta.robot)
 reuses the three-host fixture for its Cephadm case. Run it with the

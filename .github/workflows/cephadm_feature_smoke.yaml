@@ -1,4 +1,4 @@
-name: Cephadm image feature smoke
+name: Manual · Cephadm feature smoke
 run-name: Cephadm feature smoke — ${{ inputs.image }}
 
 on:

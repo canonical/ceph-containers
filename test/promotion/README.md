@@ -16,6 +16,8 @@ python3 -m unittest discover -s test/unit
 Open `$out/report.html` or `$out/log.html`. The run also writes
 `output.xml` for CI. Pass `--suite workflows` for the workflow checks.
 
+- `edge_schedule.robot` simulates scheduled Edge dispatches and checks the
+  publication window, branch selection and retries without contacting GitHub.
 - `workflows.robot` checks schedule coverage, isolation, permissions and
   the release writer's treatment of failed or stale results and retries.
 - `candidate.robot` checks [Candidate qualification](../robot/candidate.md),

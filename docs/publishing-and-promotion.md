@@ -2,7 +2,16 @@
 
 ## Edge admission
 
-Tentacle builds on `main`. Squid and Quincy build on their release branches.
+[Release 01 · Publish Edge](../.github/workflows/publish_edge.yaml) on
+`main` checks each release at 03:47 and 15:47 IST (22:17 and 10:17 UTC).
+It dispatches the publisher on `main` for Tentacle, `stable/squid` for Squid
+and `stable/quincy` for Quincy.
+
+Each release skips its scheduled build if a build is already active or a
+push or manual run published a verified Edge image since the previous slot.
+The scheduler records the runs it dispatches so the previous scheduled
+publication still allows the next build twelve hours later.
+
 Each publisher tests a timestamped revision before moving Edge. It then
 publishes the inventory as a GitHub prerelease. If the Edge tags split,
 retry the original admission while its source is current. If only receipt
@@ -10,10 +19,13 @@ publication failed, retry that job. Beta requires the public receipt.
 
 ## Beta from main
 
-[Promote Ceph Edge to Beta](../.github/workflows/promote_beta.yaml)
-checks all three releases at 00:17, 06:17, 12:17 and 18:17 UTC. One
-release can fail while another succeeds. Each uses a separate invocation
-of [the per-release jobs](../.github/workflows/beta_line.yaml).
+[Release 02 · Promote Edge to Beta](../.github/workflows/promote_beta.yaml)
+checks all three releases daily at 18:47 IST (13:17 UTC), three hours after
+the afternoon Edge slot. Each release runs
+[Shared · Beta qualification](../.github/workflows/beta_line.yaml)
+independently. The summary shows the verified Edge digest, current Beta
+digest and decision for each release. When tests run, it also shows both
+cluster results and links to the qualification record.
 
 | Line | Publisher | Rook | Beta aliases in write order |
 |---|---|---|---|
@@ -29,11 +41,12 @@ gh workflow run promote_beta.yaml -R canonical/ceph-containers --ref main \
   -f line=tentacle -f dry_run=true
 ```
 
-For an authorized manual publication use `dry_run=false`. Live promotion
-skips unchanged digests. The resolver checks the publisher, receipt,
-revision, manifest and platform once per release. Quincy has a legacy
-receipt. Its verifier checks the original build and inventory across
-publisher attempts. Missing proof blocks that release.
+For an authorized manual publication use `dry_run=false`. Scheduled and
+manual publishing runs skip both clusters and the writer when the digests
+match. The resolver checks the publisher, receipt, revision, manifest
+and platform once per release. Quincy has a legacy receipt. Its verifier
+checks the original build and inventory across publisher attempts.
+Missing proof blocks that release.
 
 ## Run the two tests locally
 

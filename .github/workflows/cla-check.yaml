@@ -1,4 +1,4 @@
-name: cla-check
+name: CI · Contributor agreement
 on: [pull_request]
 
 jobs:

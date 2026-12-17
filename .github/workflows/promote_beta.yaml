@@ -1,7 +1,9 @@
-name: Promote Ceph Edge to Beta
+name: Release 02 · Promote Edge to Beta
+run-name: Beta · ${{ inputs.line || 'all releases' }} · ${{ inputs.dry_run && 'dry run' || 'publish' }}
+
 on:
   schedule:
-    - cron: '17 */6 * * *'
+    - cron: '17 13 * * *'  # 18:47 IST
   workflow_dispatch:
     inputs:
       line:

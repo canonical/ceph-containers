@@ -2,6 +2,7 @@
 Documentation    Check decisions at the Actions boundary without a cluster or package access.
 Library          Collections
 Library          OperatingSystem
+Library          Process
 Library          BetaRun.py
 
 *** Test Cases ***
@@ -34,10 +35,23 @@ Pull Requests Validate The Workflow Without Registry Write Access
     And Should Be Equal    ${jobs}[promotion-registry-tests][permissions]    ${{dict(contents='read')}}
     And Dictionary Should Not Contain Key    ${jobs}[promotion-registry-tests]    if
 
-Every Stable Line Runs Independently And Manual Runs Default To Read Only
+Actions Groups The Beta Release Separately From CI And Shared Workflows
+    FOR    ${file}    ${group}    IN
+    ...    promote_beta                          Release 02
+    ...    build_and_test                        CI
+    ...    cla-check                             CI
+    ...    cephadm_feature_smoke                 Manual
+    ...    beta_line                             Shared
+    ...    tentacle_promotion_registry_tests     Shared
+        Given The Workflow    ${file}
+        When The Workflow Is Loaded
+        Then Should Start With    ${workflow}[name]    ${group} ·${SPACE}
+    END
+
+Beta Checks All Releases Daily At 18:47 IST And Manual Runs Default To Read Only
     Given The Workflow    promote_beta
     When The Workflow Is Loaded
-    Then Should Be Equal    ${workflow}[on][schedule][0][cron]    17 */6 * * *
+    Then Should Be Equal    ${workflow}[on][schedule]    ${{[dict(cron='17 13 * * *')]}}
     And Should Be Equal    ${workflow}[on][workflow_dispatch][inputs][dry_run][default]    true
     And Should Be Equal    ${jobs}[release][with][dry_run]    \${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
     And Should Be Equal    ${jobs}[release][with][line]    \${{ matrix.line }}
@@ -46,6 +60,27 @@ Every Stable Line Runs Independently And Manual Runs Default To Read Only
     FOR    ${line}    IN    tentacle    squid    quincy
         And List Should Contain Value    ${workflow}[on][workflow_dispatch][inputs][line][options]    ${line}
         And Should Contain    ${jobs}[release][strategy][matrix][line]    "${line}"
+    END
+
+Only Dry Runs Exercise Both Clusters When Edge Already Matches Beta
+    Given The Workflow    beta_line
+    When The Workflow Is Loaded
+    Then Should Be Equal    ${jobs}[cephadm][if]    inputs.dry_run || needs.resolve.outputs.state == 'qualify'
+    And Should Be Equal    ${jobs}[rook][if]    ${jobs}[cephadm][if]
+    And Should Contain    ${jobs}[record][if]    (${jobs}[cephadm][if])
+    And Should Contain    ${jobs}[publish][if]    needs.resolve.outputs.state == 'qualify'
+    And Should Contain    ${jobs}[publish][if]    !inputs.dry_run
+
+Beta Summaries Distinguish A Skipped Publication From A Forced Rehearsal
+    Given The Workflow    beta_line
+    And The Workflow Is Loaded
+    FOR    ${dry_run}    ${decision}    IN
+    ...    false    Skipped tests and publication
+    ...    true     Test both clusters without publishing
+        ${summary}=    When Matching Beta Digests Are Summarized    ${dry_run}
+        Then Should Contain    ${summary}    ${decision}
+        And Should Contain    ${summary}    tentacle
+        And Should Contain X Times    ${summary}    sha256:    2
     END
 
 Only The Writer Can Change Packages After Both Tests Pass
@@ -162,6 +197,16 @@ The Workflow Is Loaded
     ${workflow}=    Load Workflow    ${name}
     VAR    ${workflow}    ${workflow}    scope=TEST
     VAR    ${jobs}    ${workflow}[jobs]    scope=TEST
+
+Matching Beta Digests Are Summarized
+    [Arguments]    ${dry_run}
+    ${step}=    Evaluate    next(s for s in $jobs['resolve']['steps'] if s.get('name') == 'Summarize the Beta decision')
+    ${digest}=    Set Variable    ${{'sha256:' + 'a' * 64}}
+    ${result}=    Run Process    bash    -eu    -c    ${step}[run]
+    ...    env:GITHUB_STEP_SUMMARY=/dev/stdout    env:LINE=tentacle
+    ...    env:EDGE=${digest}    env:BETA=${digest}    env:STATE=no-change    env:DRY_RUN=${dry_run}
+    Should Be Equal As Integers    ${result.rc}    0    ${result.stderr}
+    RETURN    ${result.stdout}
 
 Publication Is Attempted
     ${status}    ${result}=    Run Keyword And Ignore Error    Run The Beta Command
