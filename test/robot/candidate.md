@@ -82,7 +82,10 @@ uv run --no-project --with-requirements test/robot/requirements-cephadm-smoke.tx
 
 1. Rook runs on three Kubernetes VMs. Each VM pulls the verified Ceph digest
    and selected Rook operator image before cluster deployment begins.
-   See `image-pull-*.log` for the download results. The control plane pulls a
+   If Docker reports a TLS handshake timeout, only that VM retries the
+   same image after 5 seconds and then 15 seconds, within the original
+   15-minute pull limit. Other pull errors stop qualification. Each
+   attempt has its own `image-pull-*.log` file. The control plane pulls a
    pinned BusyBox image from Amazon ECR Public and serves its clock on its
    private IP (UDP 123). The two workers use systemd-timesyncd every 16 seconds.
    Each needs two replies and an offset below 10 ms before deployment.
