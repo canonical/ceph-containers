@@ -233,17 +233,36 @@ class CandidateFixture:
         self.rook_pool.fixed_placement_groups_are_ready(8)
 
     @keyword
-    def simulate_candidate_image_preload(self, line):
+    def simulate_candidate_image_preload(self, line, failures: int = 0):
         rook = RookBeta()
         rook.profile = "beta"
         rook.nodes = {"beta", "beta-m02", "beta-m03"}
         rook.image = "ghcr.io/canonical/ceph@" + PIN
         rook.policy = RELEASES[line]
-        rook._run = Mock()
-        rook.preload_ceph_and_operator_images()
-        pulls = sorted((call.args[5], call.args[-1])
-                       for call in rook._run.call_args_list)
-        return rook.image, pulls
+        rook.out, rook.env = self.output, {}
+        self.pulls, self.delays = [], []
+
+        def docker(args, stdout, **options):
+            nonlocal failures
+            node, command = args[5], args[-1]
+            self.pulls.append((node, command))
+            if failures and node == "beta" and "rook/ceph:" in command:
+                failures -= 1
+                stdout.write('Error response from daemon: Head '
+                             '"https://registry-1.docker.io/v2/rook/ceph/'
+                             f'manifests/{rook.policy.rook}": {self.fault}\r\n'
+                             'ssh: Process exited with status 1\n')
+                raise subprocess.CalledProcessError(1, args)
+            stdout.write("Pull complete\n")
+
+        with (patch.object(subprocess, "run", docker),
+              patch("time.sleep", self.delays.append)):
+            rook.preload_ceph_and_operator_images()
+        return rook.image, sorted(self.pulls)
+
+    @keyword
+    def preload_attempts(self):
+        return self.pulls, self.delays
 
     def _rook(self, folder):
         rook = RookBeta()

@@ -150,6 +150,33 @@ All Three Rook VMs Cache The Exact Candidate Images
         And Should Be True    ($node, "sudo docker pull docker.io/rook/ceph:v1.19.11") in $pulls
     END
 
+Quincy Retries Only The Timed Out Rook Pull And Keeps Each Attempt
+    Given A New Candidate Runner    net/http: TLS handshake timeout
+    ${image}    ${pulls}=    When Simulate Candidate Image Preload    quincy    2
+    Then Length Should Be    ${pulls}    8
+    FOR    ${node}    ${count}    IN    beta    3    beta-m02    1    beta-m03    1
+        And Should Be True    $pulls.count(($node, "sudo docker pull " + $image)) == 1
+        And Should Be True    $pulls.count(($node, "sudo docker pull docker.io/rook/ceph:v1.12.8")) == int($count)
+    END
+    ${first}=    And Get File    ${folder}/image-pull-beta-rook.log
+    And Should Contain    ${first}    net/http: TLS handshake timeout
+    And File Should Exist    ${folder}/image-pull-beta-rook-attempt-2.log
+    ${last}=    And Get File    ${folder}/image-pull-beta-rook-attempt-3.log
+    And Should Contain    ${last}    Pull complete
+
+Persistent Timeouts Stop Preload And Permanent Failures Are Never Retried
+    FOR    ${fault}    ${delays}    IN
+    ...    net/http: TLS handshake timeout               ${{[5, 15]}}
+    ...    unauthorized: authentication required        ${{[]}}
+    ...    manifest unknown                             ${{[]}}
+    ...    x509: certificate signed by unknown authority    ${{[]}}
+        Given A New Candidate Runner    ${fault}
+        When Run Keyword And Expect Error    *CalledProcessError*    Simulate Candidate Image Preload    quincy    4
+        ${pulls}    ${waits}=    Then Preload Attempts
+        And Should Be Equal    ${waits}    ${delays}
+        And Should Be True    $pulls.count(("beta", "sudo docker pull docker.io/rook/ceph:v1.12.8")) == 1 + len($delays)
+    END
+
 Both Rook Workers Must Follow The Private Clock Before Deployment
     Given A New Candidate Runner
     When Check Rook Clocks    192.168.39.1    2    -9.2ms

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from uuid import uuid4
 from xml.etree import ElementTree
 
@@ -281,16 +282,35 @@ class RookBeta:
                   str(pg_count), timeout=1800, log="deploy.log")
         self.object = "qualification-" + uuid4().hex
 
+    def _pull_image(self, node, role, image):
+        """Retry only a Docker TLS handshake timeout, on the same VM."""
+        ssh = ("minikube", "-p", self.profile, "ssh", "--node", node, "--")
+        command = shlex.join(("sudo", "docker", "pull", image))
+        deadline = time.monotonic() + 900
+        for attempt, delay in enumerate((5, 15, 0), start=1):
+            suffix = "" if attempt == 1 else f"-attempt-{attempt}"
+            log = f"image-pull-{node}-{role}{suffix}.log"
+            try:
+                self._run(*ssh, command, timeout=deadline - time.monotonic(),
+                          log=log)
+                return
+            except subprocess.CalledProcessError:
+                if not delay or time.monotonic() + delay >= deadline:
+                    raise
+                # Minikube appends its SSH exit status after Docker's error.
+                timeout = "net/http: TLS handshake timeout"
+                with (self.out / log).open(errors="replace") as stream:
+                    if not any(s.rstrip().endswith(timeout) for s in stream):
+                        raise
+                time.sleep(delay)
+
     def preload_ceph_and_operator_images(self):
         images = {"ceph": self.image,
                   "rook": f"docker.io/rook/ceph:{self.policy.rook}"}
 
         def pull_on_node(node):
-            ssh = ("minikube", "-p", self.profile, "ssh", "--node", node, "--")
             for role, image in images.items():
-                command = shlex.join(("sudo", "docker", "pull", image))
-                self._run(*ssh, command, timeout=900,
-                          log=f"image-pull-{node}-{role}.log")
+                self._pull_image(node, role, image)
 
         with ThreadPoolExecutor(max_workers=len(self.nodes)) as workers:
             list(workers.map(pull_on_node, sorted(self.nodes)))
