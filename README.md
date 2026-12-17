@@ -1,100 +1,70 @@
 # Ceph rocks
 
-Home to Ubuntu based Ceph [OCI][wikipedia-oci] images.
+Canonical publishes Ubuntu LTS container images for [Ceph][ceph]
+at [`ghcr.io/canonical/ceph`][registry]. These [rocks][rocks] run on
+Linux amd64 with [cephadm][cephadm] or [Rook][rook].
 
-## What is a rock?
+## Try an image
 
-[Rocks][definition-rocks] are a new generation of secure, stable, and
-OCI-compliant container images, based on Ubuntu LTS releases. They are
-interoperable with all OCI compliant tools. For enthusiasts, we recommend
-checking out our [Hacking Guide](HACKING.md).
+Use Docker to check the Ceph version in Tentacle Beta without starting a
+cluster.
 
-## Using Ceph rocks
+```sh
+image=ghcr.io/canonical/ceph:tentacle-beta
+docker pull "$image"
+docker run --rm --entrypoint ceph "$image" --version
+```
 
-Ceph rocks are available via our [GitHub Packages Container
-registry][github-ceph-containers-registry]. They are compatible with popular
-containerised Ceph deployment tools such as:
+Tentacle reports a `20.2.x` version. To try another release, replace
+`tentacle-beta` with a tag from the table.
 
-* [Cephadm][ubuntu-discourse-cephadm]
-* [Rook][ubuntu-discourse-ceph-rook]
+## Choose a release
 
-### Tentacle edge revisions
+| Ceph release | Ubuntu base | Beta | Edge |
+| --- | --- | --- | --- |
+| Tentacle (20.2) | 26.04 LTS | `tentacle-beta` | `tentacle-edge` |
+| Squid (19.2) | 24.04 LTS | `squid-beta` | `squid-edge` |
+| Quincy (17.2) | 22.04 LTS | `quincy-beta` | `quincy-edge` |
 
-A `main` build stages a permanent GHCR tag such as
-`ghcr.io/canonical/ceph:20.2.4-amd64-20261202T145317482Z` (UTC, millisecond
-precision, OCI architecture). The serialized publisher refuses an existing tag or an inconclusive
-registry lookup. GHCR itself maps that tag to its manifest digest; there is no
-separate revision counter or lookup table. Pin `ghcr.io/canonical/ceph@sha256:…`
-for deployments and promotion tests.
+Both channels are for testing. Choose **Beta** for an image that has passed
+cluster tests with both cephadm and Rook. Choose **Edge** to try the latest
+build that passed the image checks.
 
-A revision tag identifies a build, **not** a passed gate. The publisher pulls
-the digest, checks the cephadm label and `ceph --version`, and inventories that
-same image. Each revision admitted to edge gets a [GitHub prerelease](https://github.com/canonical/ceph-containers/releases)
-with the digest pull command, source commit, qualification run and downloads:
-`sbom.spdx.json` (Syft), `packages.tsv` (installed debs including Ubuntu revisions
-and architectures), and `kubectl.txt` (non-deb binary path, hash and Go modules).
+## Use the same image across a cluster
 
-Inventory assets go on a draft before `dev-edge` and `tentacle-edge` move; the
-draft becomes public afterwards. The recipe currently builds only `linux/amd64`.
-`tentacle-edge-amd64` and `dev-edge-amd64` track its manifest; the unsuffixed
-aliases remain compatible. When a second architecture is enabled, publish its
-own revision, SBOM and platform aliases; switch the unsuffixed aliases to an OCI
-index only after all required platforms qualify. Later builds never reassign
-old revision tags.
-If only the final release publication fails, rerun the failed job rather than
-rebuilding. Inventory release tags use `rock/tentacle/<version>/<arch>/<timestamp>`.
-The legacy version-tag and PR-labeled hotfix publishers are no longer defined
-on `main`. Publishing from existing stable branches is unchanged until those
-branches are backported. The Tentacle edge publisher never moves beta, stable
-or `latest`.
+Channel tags move as new builds pass testing. To use the exact image you
+tested, copy the `Digest` from [`docker pull`][digest] and use
+`ghcr.io/canonical/ceph@sha256:…` with the full digest.
 
-### Beta qualification (amd64)
+- **[cephadm][cephadm]** — Pass the image reference to `--image` before
+  the `bootstrap` subcommand.
+- **[Rook][rook]** — Set `spec.cephVersion.image` in the `CephCluster`
+  resource to the image reference.
 
-The [Beta workflow](.github/workflows/promote_beta.yaml) checks Tentacle,
-Squid and Quincy daily at 18:47 IST (13:17 UTC). Each release uses its own
-Edge publisher. If Edge already matches Beta, it skips tests and publication.
-The [two Beta tests](test/robot/beta.robot) deploy the same pinned image
-on three Cephadm hosts and three Kubernetes nodes with Rook. Both must
-pass before the writer can move that release's Beta aliases.
-
-See [promotion and recovery](docs/publishing-and-promotion.md) for manual
-read-only runs, local prerequisites and publication evidence.
+Each [Edge release][releases] includes the source commit, image digest
+and package inventory.
 
 ## Supported features
 
-Our rocks support two backends: Cephadm and Rook. The features that each
-support are given below.
+| Feature | cephadm | Rook |
+| --- | --- | --- |
+| Cluster status, process and service listings, dashboard | Supported | Supported |
+| Host, device and OSD management, RBD mirroring | Supported | Supported |
+| RADOS Gateway, daemon status, upgrades | Supported | Requires operator intervention |
+| Host maintenance and iSCSI | Supported | Unsupported |
+| Loki, Prometheus, Alertmanager and Node Exporter | Supported | Unsupported |
 
-| Feature | Cephadm | Rook |
-| ------- | ------- | ---- |
-| Status | &#x1F7E2; | &#x1F7E2; |
-| ps | &#x1F7E2; | &#x1F7E2; |
-| ls | &#x1F7E2; | &#x1F7E2; |
-| Hosts | &#x1F7E2; | &#x1F7E2; |
-| Device ops | &#x1F7E2; | &#x1F7E2; |
-| Dashboard | &#x1F7E2; | &#x1F7E2; |
-| OSD ops | &#x1F7E2; | &#x1F7E2; |
-| RBD Mirror | &#x1F7E2; | &#x1F7E2; |
-| RadosGW | &#x1F7E2; | &#x1F7E1; |
-| Daemon status | &#x1F7E2; | &#x1F7E1; |
-| Upgrade | &#x1F7E2; | &#x1F7E1; |
-| Hosts (maintenance) | &#x1F7E2; | &#x1F534; |
-| ISCSI | &#x1F7E2; | &#x1F534; |
-| Loki | &#x1F7E2; | &#x1F534; |
-| Prometheus | &#x1F7E2; | &#x1F534; |
-| Alert manager | &#x1F7E2; | &#x1F534; |
-| Node exporter | &#x1F7E2; | &#x1F534; |
+## Contributing
 
-**Legend**
+- [Build a rock locally](HACKING.md#build-guide)
+- [Run the Cephadm tests](test/README.md) or [check releases offline](test/promotion/README.md)
+- [Publish images and promote releases](docs/publishing-and-promotion.md)
+- [Report a security issue](SECURITY.md)
 
-&#x1F7E2; : fully supported  
-&#x1F7E1; : _technically_ supported - requires operator intervention  
-&#x1F534; : not supported
-
-<!-- LINKS -->
-
-[wikipedia-oci]: https://en.wikipedia.org/wiki/Open_Container_Initiative
-[definition-rocks]: https://canonical-rockcraft.readthedocs-hosted.com/en/latest/explanation/rocks/#rocks-explanation
-[github-ceph-containers-registry]: https://github.com/canonical/ceph-containers/pkgs/container/ceph
-[ubuntu-discourse-cephadm]: https://discourse.ubuntu.com/t/32408
-[ubuntu-discourse-ceph-rook]: https://discourse.ubuntu.com/t/32565
+[ceph]: https://docs.ceph.com/en/latest/
+[registry]: https://github.com/canonical/ceph-containers/pkgs/container/ceph
+[rocks]: https://ubuntu.com/containers/rockcraft/docs/latest/explanation/rocks/
+[cephadm]: https://docs.ceph.com/en/latest/cephadm/
+[rook]: https://rook.io/docs/rook/latest-release/Getting-Started/intro/
+[digest]: https://docs.docker.com/reference/cli/docker/image/pull/#pull-an-image-by-digest-immutable-identifier
+[releases]: https://github.com/canonical/ceph-containers/releases

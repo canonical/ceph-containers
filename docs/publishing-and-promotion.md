@@ -17,6 +17,36 @@ publishes the inventory as a GitHub prerelease. If the Edge tags split,
 retry the original admission while its source is current. If only receipt
 publication failed, retry that job. Beta requires the public receipt.
 
+### Tentacle revisions and inventory
+
+Each `main` build stages a revision such as
+`20.2.4-amd64-20261217T075739932Z`. It identifies the Ceph version, OCI
+architecture and UTC build timestamp to the millisecond. The publisher
+requires GHCR to confirm that the tag is unused. It never reassigns a
+revision. A staged revision alone gives no assurance that Edge passed.
+
+The publisher pulls the staged manifest by digest. It verifies the
+`ceph=True` label, the installed `ceph-common` package and the output of
+`ceph --version`. It attaches three files to a draft GitHub release.
+
+| File | Contents |
+| --- | --- |
+| `sbom.spdx.json` | Software bill of materials in SPDX format |
+| `packages.tsv` | Installed Ubuntu packages, versions and architectures |
+| `kubectl.txt` | Binary path, checksum and Go module information for kubectl |
+
+If `main` still points to the tested commit, the publisher moves
+`dev-edge-amd64` and `tentacle-edge-amd64`, then `dev-edge` and
+`tentacle-edge`. It checks each alias against the tested digest.
+The unsuffixed tags currently point to the same amd64 manifest.
+A future multi-platform index will need a qualified revision, inventory
+and platform tags for each architecture.
+
+The [public prerelease](https://github.com/canonical/ceph-containers/releases)
+uses the tag `rock/tentacle/<version>/<architecture>/<timestamp>`. Its notes
+link the revision and digest to the source commit and qualification run.
+The Tentacle publisher leaves Beta, Stable and `latest` unchanged.
+
 ## Beta from main
 
 [Release 02 · Promote Edge to Beta](../.github/workflows/promote_beta.yaml)
