@@ -18,47 +18,16 @@ containerised Ceph deployment tools such as:
 * [Cephadm][ubuntu-discourse-cephadm]
 * [Rook][ubuntu-discourse-ceph-rook]
 
-### Tentacle edge revisions
+### Release cadence
 
-A `main` build stages a permanent GHCR tag such as
-`ghcr.io/canonical/ceph:20.2.4-amd64-20261202T145317482Z` (UTC, millisecond
-precision, OCI architecture). The serialized publisher refuses an existing tag or an inconclusive
-registry lookup. GHCR itself maps that tag to its manifest digest; there is no
-separate revision counter or lookup table. Pin `ghcr.io/canonical/ceph@sha256:…`
-for deployments and promotion tests.
+Scheduled publishing for Tentacle, Squid and Quincy covers Edge and Beta.
 
-A revision tag identifies a build, **not** a passed gate. The publisher pulls
-the digest, checks the cephadm label and `ceph --version`, and inventories that
-same image. Each revision admitted to edge gets a [GitHub prerelease](https://github.com/canonical/ceph-containers/releases)
-with the digest pull command, source commit, qualification run and downloads:
-`sbom.spdx.json` (Syft), `packages.tsv` (installed debs including Ubuntu revisions
-and architectures), and `kubectl.txt` (non-deb binary path, hash and Go modules).
+- **Edge** builds are scheduled twice daily at 10:17 and 22:17 UTC.
+- **Beta** checks for a new Edge image daily at 13:17 UTC. Promotion
+  requires both Cephadm and Rook tests to pass.
 
-Inventory assets go on a draft before `dev-edge` and `tentacle-edge` move; the
-draft becomes public afterwards. The recipe currently builds only `linux/amd64`.
-`tentacle-edge-amd64` and `dev-edge-amd64` track its manifest; the unsuffixed
-aliases remain compatible. When a second architecture is enabled, publish its
-own revision, SBOM and platform aliases; switch the unsuffixed aliases to an OCI
-index only after all required platforms qualify. Later builds never reassign
-old revision tags.
-If only the final release publication fails, rerun the failed job rather than
-rebuilding. Inventory release tags use `rock/tentacle/<version>/<arch>/<timestamp>`.
-The legacy version-tag and PR-labeled hotfix publishers are no longer defined
-on `main`. Publishing from existing stable branches is unchanged until those
-branches are backported. The Tentacle edge publisher never moves beta, stable
-or `latest`.
-
-### Beta qualification (amd64)
-
-The [Beta workflow](.github/workflows/promote_beta.yaml) checks Tentacle,
-Squid and Quincy daily at 18:47 IST (13:17 UTC). Each release uses its own
-Edge publisher. If Edge already matches Beta, it skips tests and publication.
-The [two Beta tests](test/robot/beta.robot) deploy the same pinned image
-on three Cephadm hosts and three Kubernetes nodes with Rook. Both must
-pass before the writer can move that release's Beta aliases.
-
-See [promotion and recovery](docs/publishing-and-promotion.md) for manual
-read-only runs, local prerequisites and publication evidence.
+See the [publishing and promotion guide](docs/publishing-and-promotion.md)
+for details.
 
 ## Supported features
 
