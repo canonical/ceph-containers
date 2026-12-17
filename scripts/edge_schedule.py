@@ -14,7 +14,7 @@ import quincy_inventory
 
 WORKFLOW = "actions/workflows/publish_edge.yaml"
 RECORD = "edge-dispatch.json"
-PERIOD = timedelta(hours=12)
+PERIOD = timedelta(days=1)
 
 
 def timestamp(value):
@@ -23,9 +23,9 @@ def timestamp(value):
 
 
 def scheduled_slot(created):
-    """Round down to the 10:17 or 22:17 UTC tick, including across midnight."""
+    """Return the most recent 10:17 UTC slot, even after a delayed start."""
     anchor = created.replace(hour=10, minute=17, second=0, microsecond=0)
-    return created - (created - anchor) % PERIOD
+    return anchor if created >= anchor else anchor - PERIOD
 
 
 def coordinator(run):

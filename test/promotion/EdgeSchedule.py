@@ -41,8 +41,13 @@ class EdgeSchedule:
 
     @keyword
     def a_published_edge(self, event, created="2026-12-03T22:35:00Z",
-                         actor="user"):
-        self.fixture.add_edge_receipt("20.2.4-amd64-20261203T204301001Z", PIN)
+                         actor="user", published=None):
+        self.fixture.add_edge_receipt("20.2.4-amd64-20261203T100301001Z", PIN)
+        if published:
+            self.fixture.receipts[0]["published_at"] = published
+            job = self.fixture.jobs["1"][0]
+            for record in (job, job["steps"][0]):
+                record.update(started_at=published, completed_at=published)
         build = self.fixture.runs["1", 1]
         build.update(event=event, created_at=created, actor=dict(login=actor))
         self.builds.append(build)
