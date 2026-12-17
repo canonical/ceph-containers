@@ -1,5 +1,8 @@
-name: Release Ceph Rocks Edge
+name: Release 01 · Publish Edge
+run-name: ${{ github.event_name == 'schedule' && 'Schedule Edge for Tentacle, Squid and Quincy' || format('Publish Edge from {0} ({1})', github.ref_name, github.event_name) }}
 on:
+  schedule:
+    - cron: '17 10,22 * * *'  # 15:47 and 03:47 IST
   push:
     branches: [main]
   workflow_dispatch:
@@ -10,12 +13,41 @@ env:
 permissions: {}
 
 concurrency:
-  group: ceph-edge-${{ github.ref }}
+  group: ceph-edge-${{ github.event_name == 'schedule' && 'scheduler' || github.ref }}
   cancel-in-progress: false
 
 jobs:
+  schedule:
+    name: Schedule ${{ matrix.line }} Edge
+    if: github.repository == 'canonical/ceph-containers' && github.ref == 'refs/heads/main' && github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        line: [tentacle, squid, quincy]
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Check publications and dispatch the branch publisher if due
+        id: dispatch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LINE: ${{ matrix.line }}
+        run: python3 -B scripts/edge_schedule.py "$LINE"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always() && steps.dispatch.outputs.artifact != ''
+        with:
+          name: ${{ steps.dispatch.outputs.artifact }}
+          path: edge-dispatch.json
+          if-no-files-found: error
+
   promotion-registry-tests:
-    if: github.repository == 'canonical/ceph-containers' && github.ref == 'refs/heads/main'
+    if: github.repository == 'canonical/ceph-containers' && github.ref == 'refs/heads/main' && github.event_name != 'schedule'
     permissions:
       contents: read
     uses: ./.github/workflows/tentacle_promotion_registry_tests.yaml

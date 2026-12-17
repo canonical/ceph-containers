@@ -1,4 +1,4 @@
-name: Tentacle promotion registry tests
+name: Shared · Promotion registry tests
 
 on:
   workflow_call:

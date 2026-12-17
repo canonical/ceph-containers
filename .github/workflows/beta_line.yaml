@@ -1,4 +1,4 @@
-name: Test one Ceph release for Beta
+name: Shared · Beta qualification
 on:
   workflow_call:
     inputs:
@@ -37,6 +37,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ceph_release.py "$LINE"
+      - name: Summarize the Beta decision
+        env:
+          EDGE: ${{ fromJSON(steps.pin.outputs.subject).digest }}
+          BETA: ${{ fromJSON(steps.pin.outputs.subject).previous }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          STATE: ${{ steps.pin.outputs.state }}
+        run: |
+          if [[ "$DRY_RUN" == true ]]; then
+            decision='Dry run. Test both clusters without publishing.'
+          elif [[ "$STATE" == no-change ]]; then
+            decision='Skipped tests and publication because Edge matches Beta.'
+          else
+            decision='Both clusters must pass before publication.'
+          fi
+          {
+            printf '### %s · Edge to Beta\n\n' "$LINE"
+            printf 'Edge digest `%s`\n\nCurrent Beta digest `%s`\n\n' "$EDGE" "$BETA"
+            printf '%s\n' "$decision"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   cephadm:
     needs: resolve
@@ -105,6 +124,19 @@ jobs:
           name: ${{ inputs.line }}-beta-qualification-${{ github.run_id }}-${{ github.run_attempt }}
           path: qualification.json
           if-no-files-found: error
+      - name: Summarize the cluster results
+        if: always()
+        env:
+          CEPHADM: ${{ needs.cephadm.result }}
+          ROOK: ${{ needs.rook.result }}
+          REPORT: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          {
+            printf '### %s · Cephadm %s · Rook %s\n\n' "$LINE" "$CEPHADM" "$ROOK"
+            if [[ -n "$REPORT" ]]; then
+              printf '[Qualification record](%s)\n' "$REPORT"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
   publish:
     needs: [resolve, cephadm, rook, record]
