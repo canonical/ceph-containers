@@ -17,7 +17,10 @@ release. A later Beta run that found no changes supplies no publication.
 
 On `main`, select a release. The default `dry_run=true` forces the full
 [Robot suite](candidate.robot) even for identical digests and disables
-publication. It still uses one large runner. Independent manual dispatches
+publication. After both soaks, a read-only job downloads the qualification
+archive and runs the same evidence and live input checks as the publisher.
+It has no registry login or package write permission. Each release uses
+one large runner for its soaks. Independent manual dispatches
 can queue or run in parallel. To test a particular publication, supply
 `beta_run` and optionally `attempt` (defaults to 1). It must match live Beta.
 

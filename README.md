@@ -59,15 +59,6 @@ pass before the writer can move that release's Beta aliases.
 See [promotion and recovery](docs/publishing-and-promotion.md) for manual
 read-only runs, local prerequisites and publication evidence.
 
-### Candidate promotion (amd64)
-
-The [Candidate workflow](.github/workflows/qualify_candidate.yaml) checks
-the latest verified Beta every other day at 21:47 IST (16:17 UTC).
-It skips unchanged digests. A changed digest must pass Rook and Cephadm
-soaks, including a same-series upgrade when applicable, before publication.
-See the [Candidate guide](test/robot/candidate.md) for manual rehearsals,
-publication records and recovery.
-
 ## Supported features
 
 Our rocks support two backends: Cephadm and Rook. The features that each

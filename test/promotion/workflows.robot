@@ -154,6 +154,21 @@ Matching Digests Cannot Reserve The Candidate Soak Runner
     ${upload}=    Evaluate    next(s for s in $jobs['qualify']['steps'] if s.get('id') == 'report')
     And Should Be Equal    ${upload}[with][name]    \${{ inputs.line }}-candidate-\${{ github.run_id }}-\${{ github.run_attempt }}
 
+A Rehearsal Rechecks The Same Evidence Without Registry Write Access
+    Given The Workflow    candidate_line
+    When The Workflow Is Loaded
+    Then Should Be Equal    ${jobs}[verify][needs]    qualify
+    And Should Be Equal    ${jobs}[verify][if]    inputs.dry_run && needs.qualify.result == 'success'
+    And Should Be Equal    ${workflow}[permissions]    ${{dict(contents='read', actions='read')}}
+    And Dictionary Should Not Contain Key    ${jobs}[verify]    permissions
+    ${check}=    Set Variable    ${jobs}[verify][steps][-1]
+    ${write}=    Evaluate    next(s for s in $jobs['publish']['steps'] if '--publish' in s.get('run', ''))
+    And Should Be Equal    ${check}[env]    ${write}[env]
+    And Should Be Equal    ${check}[env][ARTIFACT_ID]    \${{ needs.qualify.outputs.artifact_id }}
+    And Should Be Equal    ${check}[run]    python3 -B scripts/promote_candidate.py "$LINE" "$ARTIFACT_ID" "$QUALIFICATION_ATTEMPT"
+    And Should Be Equal    ${write}[run]    ${check}[run] --publish
+    And Should Not Contain    ${{str($jobs['verify']['steps'])}}    docker/login-action
+
 Only A Successful Non Rehearsal Can Write Candidate Under The Beta Lock
     Given The Workflow    candidate_line
     When The Workflow Is Loaded

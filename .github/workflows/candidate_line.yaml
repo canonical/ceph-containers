@@ -98,6 +98,21 @@ jobs:
           fi
           echo "[Qualification reports]($REPORT)" >> "$GITHUB_STEP_SUMMARY"
 
+  verify:
+    needs: qualify
+    if: inputs.dry_run && needs.qualify.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *crane
+      - name: Recheck the reports and live inputs without publishing
+        env: &evidence
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.qualify.outputs.artifact_id }}
+          QUALIFICATION_ATTEMPT: ${{ needs.qualify.outputs.attempt }}
+        run: python3 -B scripts/promote_candidate.py "$LINE" "$ARTIFACT_ID" "$QUALIFICATION_ATTEMPT"
+
   publish:
     needs: [resolve, qualify]
     if: >-
@@ -123,10 +138,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - name: Recheck the reports and publish the verified digest
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARTIFACT_ID: ${{ needs.qualify.outputs.artifact_id }}
-          QUALIFICATION_ATTEMPT: ${{ needs.qualify.outputs.attempt }}
+        env: *evidence
         run: python3 -B scripts/promote_candidate.py "$LINE" "$ARTIFACT_ID" "$QUALIFICATION_ATTEMPT" --publish
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
