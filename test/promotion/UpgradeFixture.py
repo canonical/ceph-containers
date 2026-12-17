@@ -44,8 +44,12 @@ class UpgradeFixture:
             ("inspect", f"docker://{mirror}"): json.dumps(
                 dict(Digest=beta.split("@")[1], Labels={"ceph": "True"})),
             ("orch", "upgrade", "start", "--image", mirror): "Upgrade started",
-            ("config", "get", "global", "container_image"):
-                stable if fault == "wrong-image" else mirror,
+            ("config", "dump", "--format=json"): json.dumps([
+                dict(section="mgr", name="container_image", mask="",
+                     value=mirror),
+                dict(section="global", name="container_image",
+                     mask="host:other" if fault == "masked" else "",
+                     value=stable if fault == "wrong-image" else mirror)]),
             ("orch", "ps", "--refresh", "--format=json"): json.dumps(rows),
             ("quorum_status", "--format=json"): json.dumps(
                 dict(quorum_names=quorum)),

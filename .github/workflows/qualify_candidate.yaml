@@ -1,6 +1,10 @@
-name: Qualify Ceph Beta for Candidate
+name: Release 03 · Promote Beta to Candidate
+run-name: Candidate · ${{ inputs.line || 'all releases' }} · ${{ inputs.dry_run && 'rehearsal' || 'promotion' }}
 
 on:
+  schedule:
+    # 21:47 IST. The plan job selects alternate days across month boundaries.
+    - cron: '17 16 * * *'
   workflow_dispatch:
     inputs:
       line:
@@ -9,54 +13,57 @@ on:
         options: [tentacle, squid, quincy]
         required: true
       beta_run:
-        description: Run ID that published the current Beta
+        description: Beta publication run ID (blank for latest matching evidence)
         type: string
-        required: true
       attempt:
-        description: Publication attempt
+        description: Publication attempt for a specified run (defaults to 1)
         type: string
+      dry_run:
+        description: Force qualification without publishing Candidate
+        type: boolean
         required: true
-        default: '1'
+        default: true
 
-permissions:
-  contents: read
-  actions: read
+permissions: {}
 
 jobs:
-  qualify:
+  plan:
     if: github.repository == 'canonical/ceph-containers' && github.ref == 'refs/heads/main'
-    runs-on: self-hosted-linux-amd64-noble-large
-    timeout-minutes: 540
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      lines: ${{ steps.plan.outputs.lines }}
     steps:
-      - uses: actions/checkout@v4.3.1
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-crane
-      - name: Verify Beta publication and select the Stable baseline
+      - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
           LINE: ${{ inputs.line }}
-          RUN: ${{ inputs.beta_run }}
-          ATTEMPT: ${{ inputs.attempt }}
-        run: |
-          mkdir "$RUNNER_TEMP/candidate"
-          python3 -B scripts/candidate.py "$LINE" "$RUN" "$ATTEMPT" "$RUNNER_TEMP/candidate/inputs.json"
-      - uses: astral-sh/setup-uv@v7.6.0
-        with:
-          version: '0.13.10'
-      - name: Prepare the disposable host
-        run: |
-          test/robot/setup-beta-runner rook
-          test/robot/setup-beta-runner cephadm
-      - name: Soak Rook, then soak Cephadm after any same-series upgrade
-        run: |
-          # Refresh libvirt and KVM group membership for this process.
-          sudo -u "$USER" env "HOME=$HOME" "PATH=$PATH" \
-            uv run --no-project --with-requirements test/robot/requirements-cephadm-smoke.txt \
-            python -B test/robot/run_candidate.py "$RUNNER_TEMP/candidate"
-      - uses: actions/upload-artifact@v4.6.2
-        if: always()
-        with:
-          name: ${{ inputs.line }}-candidate-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/candidate
-          if-no-files-found: warn
+        run: python3 -B scripts/plan_candidate.py plan
+
+  release:
+    needs: plan
+    if: needs.plan.outputs.lines != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        line: ${{ fromJSON(needs.plan.outputs.lines) }}
+    concurrency:
+      group: ceph-${{ matrix.line }}-candidate-${{ github.event_name == 'schedule' && 'scheduled' || github.run_id }}
+      cancel-in-progress: false
+    # Only the isolated publish job in the called workflow receives write access.
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    uses: ./.github/workflows/candidate_line.yaml
+    with:
+      line: ${{ matrix.line }}
+      beta_run: ${{ inputs.beta_run || '' }}
+      attempt: ${{ inputs.attempt || '' }}
+      dry_run: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run != 'false' }}

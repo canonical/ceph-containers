@@ -126,24 +126,49 @@ Edge Advancing After The Platform Write Leaves The Second Alias Untouched
         And Only These Tags Changed    ${line}-beta-amd64
     END
 
-Candidate Runs On One Machine With Read Only Permissions
+Candidate Checks The Calendar Before Running Independent Releases
     Given The Workflow    qualify_candidate
     When The Workflow Is Loaded
-    Then Should Be Equal    ${{list($jobs)}}    ${{['qualify']}}
-    And Should Be Equal    ${{list($workflow['on'])}}    ${{['workflow_dispatch']}}
-    And Should Be Equal    ${workflow}[permissions]    ${{dict(contents='read', actions='read')}}
-    And Dictionary Should Not Contain Key    ${jobs}[qualify]    permissions
-    And Should Contain    ${jobs}[qualify][if]    refs/heads/main
-    And Should Be True    int($jobs['qualify']['timeout-minutes']) > 240
+    Then Should Start With    ${workflow}[name]    Release 03 ·
+    And Should Be Equal    ${workflow}[on][schedule][0][cron]    17 16 * * *
+    And Should Be Equal    ${workflow}[on][workflow_dispatch][inputs][dry_run][default]    true
+    And Should Contain    ${jobs}[plan][if]    refs/heads/main
+    And Should Be Equal    ${jobs}[release][if]    needs.plan.outputs.lines != '[]'
+    And Should Be Equal    ${jobs}[release][strategy][fail-fast]    false
+    And Should Be Equal    ${jobs}[release][uses]    ./.github/workflows/candidate_line.yaml
+    And Should Be Equal    ${jobs}[release][with][dry_run]    \${{ github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run != 'false' }}
+    And Should Contain    ${jobs}[release][concurrency][group]    github.event_name == 'schedule' && 'scheduled' || github.run_id
+    And Should Be Equal    ${jobs}[release][concurrency][cancel-in-progress]    false
 
-Later Candidate Dispatches Cannot Replace Pending Runs
-    Given The Workflow    qualify_candidate
+Matching Digests Cannot Reserve The Candidate Soak Runner
+    Given The Workflow    candidate_line
     When The Workflow Is Loaded
-    Then Dictionary Should Not Contain Key    ${workflow}    concurrency
-    And Dictionary Should Not Contain Key    ${jobs}[qualify]    concurrency
+    Then Should Start With    ${workflow}[name]    Shared ·
+    And Should Be Equal    ${{list($workflow['on'])}}    ${{['workflow_call']}}
+    And Should Be Equal    ${workflow}[permissions]    ${{dict(contents='read', actions='read')}}
+    And Should Be Equal    ${jobs}[resolve][runs-on]    ubuntu-24.04
+    And Should Be Equal    ${jobs}[qualify][needs]    resolve
+    And Should Be Equal    ${jobs}[qualify][if]    needs.resolve.outputs.state == 'qualify'
+    And Should Be Equal    ${jobs}[qualify][runs-on]    self-hosted-linux-amd64-noble-large
     And Should Be Equal As Integers    ${jobs}[qualify][timeout-minutes]    540
-    ${upload}=    Evaluate    next(s for s in $jobs['qualify']['steps'] if s.get('uses', '').startswith('actions/upload-artifact@'))
+    ${upload}=    Evaluate    next(s for s in $jobs['qualify']['steps'] if s.get('id') == 'report')
     And Should Be Equal    ${upload}[with][name]    \${{ inputs.line }}-candidate-\${{ github.run_id }}-\${{ github.run_attempt }}
+
+Only A Successful Non Rehearsal Can Write Candidate Under The Beta Lock
+    Given The Workflow    candidate_line
+    When The Workflow Is Loaded
+    Then Should Be Equal    ${jobs}[publish][permissions][packages]    write
+    And Should Be Equal    ${jobs}[publish][runs-on]    ubuntu-24.04
+    And Should Contain    ${jobs}[publish][if]    !inputs.dry_run
+    And Should Contain    ${jobs}[publish][if]    refs/heads/main
+    And Should Contain    ${jobs}[publish][if]    needs.resolve.outputs.state == 'qualify'
+    ${beta}=    Load Workflow    beta_line
+    And Should Be Equal    ${jobs}[publish][concurrency]    ${beta}[jobs][publish][concurrency]
+    FOR    ${job}    IN    resolve    qualify
+        And Dictionary Should Not Contain Key    ${jobs}[${job}]    permissions
+        And List Should Contain Value    ${jobs}[publish][needs]    ${job}
+        And Should Contain    ${jobs}[publish][if]    needs.${job}.result == 'success'
+    END
 
 *** Keywords ***
 The Publisher Names Are Listed

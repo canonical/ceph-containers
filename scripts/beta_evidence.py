@@ -52,13 +52,18 @@ def check_results(record, line, attempt):
         ids.add(artifact)
 
 
-def read_record(artifact_id, name, member, run_id, sha):
+def read_archive(artifact_id, name, run_id, sha):
     artifact = retained_artifact(artifact_id, name, run_id, sha)
     data = github_get(f"actions/artifacts/{artifact_id}/zip")
     require("sha256:" + sha256(data).hexdigest() == artifact["digest"],
             "evidence archive checksum mismatch")
+    return BytesIO(data)
+
+
+def read_record(artifact_id, name, member, run_id, sha):
+    data = read_archive(artifact_id, name, run_id, sha)
     try:
-        with ZipFile(BytesIO(data)) as archive:
+        with ZipFile(data) as archive:
             require(archive.namelist() == [member]
                     and archive.infolist()[0].file_size <= 65536,
                     "invalid evidence archive")

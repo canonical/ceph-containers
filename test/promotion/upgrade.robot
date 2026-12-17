@@ -19,11 +19,13 @@ Stable Upgrades To The Exact Mirrored Beta Digest
         Then Should Be Equal    ${cluster.image}    ${MIRROR}
         And Should Contain    ${commands}    ${{("copy", "docker://" + $BETA, "docker://" + $MIRROR)}}
         And Should Contain    ${commands}    ${{("orch", "upgrade", "start", "--image", $MIRROR)}}
+        And Should Contain    ${commands}    ${{("config", "dump", "--format=json")}}
     END
 
 An Incomplete Upgrade Cannot Replace The Stable Image
     FOR    ${fault}    ${reason}    IN
     ...    wrong-image      ended before setting the target image
+    ...    masked           ended before setting the target image
     ...    paused           upgrade paused or failed
     ...    wrong-target     upgrade reported an unexpected target
     ...    stale-daemons     Daemon is not using the candidate image

@@ -18,6 +18,9 @@ Open `$out/report.html` or `$out/log.html`. The run also writes
 
 - `workflows.robot` checks schedule coverage, isolation, permissions and
   the release writer's treatment of failed or stale results and retries.
+- `candidate_schedule.robot` covers alternate days, publication discovery
+  and skipping unchanged digests. `candidate_publication.robot` checks
+  the writer against simulated archives and observes tag changes.
 - `candidate.robot` checks [Candidate qualification](../robot/candidate.md),
   including direct Beta deployments, the full soak after a rolling upgrade,
   data loss, daemon restarts and cleanup between clusters.

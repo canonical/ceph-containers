@@ -1,12 +1,32 @@
-# Candidate qualification
+# Candidate qualification and publication
 
-Run [the same Robot suite](candidate.robot) locally or select **Qualify Ceph
-Beta for Candidate** on `main`. Select one release and supply the run ID and
-attempt of the [Beta workflow](../../.github/workflows/promote_beta.yaml)
-that published its current digest. The manual workflow has read access
-only. It never changes tags. Each dispatch uses one runner. A later dispatch
-cannot replace a pending run, even for the same release. Separate runs can
-proceed in parallel when runners are available.
+[Release 03 · Promote Beta to Candidate](../../.github/workflows/qualify_candidate.yaml)
+checks the calendar daily at **21:47 IST** (16:17 UTC). Starting on
+18 December 2026, it selects Tentacle, Squid and Quincy every other day.
+The original run date keeps retries on the same calendar, even across
+month and year boundaries. Each release runs independently.
+
+Before requesting a large machine, compare the Beta aliases with
+`<line>-candidate`. Scheduled and manual publishing runs skip the release
+if the digests match. Otherwise find the newest retained, verified
+publication of the **current** Beta digest. There is no minimum time in
+Beta. Missing proof, a registry error or conflicting Beta tags stop the
+release. A later Beta run that found no changes supplies no publication.
+
+## Manual runs
+
+On `main`, select a release. The default `dry_run=true` forces the full
+[Robot suite](candidate.robot) even for identical digests and disables
+publication. It still uses one large runner. Independent manual dispatches
+can queue or run in parallel. To test a particular publication, supply
+`beta_run` and optionally `attempt` (defaults to 1). It must match live Beta.
+
+```sh
+gh workflow run qualify_candidate.yaml -R canonical/ceph-containers --ref main \
+  -f line=tentacle -f dry_run=true
+```
+
+Set `dry_run=false` only to qualify and **publish** that release.
 
 The resolver verifies the release's publish job, publication archive, linked
 qualification and both client reports. If a GitHub Actions read times out
@@ -19,6 +39,22 @@ Beta workflow retries can use earlier reports from the same run.
 A rehearsal, the old Tentacle pilot and a run that skipped
 publication cannot supply this proof. Use the original publication if the
 latest run found no changes.
+
+## Publication and recovery
+
+Only the final hosted job can write packages. Under the same per-release
+lock as the Beta writer, it verifies the qualification archive for this
+run and commit, checks both Robot results and reconstructs the soak and
+upgrade evidence. It rechecks the Beta publication and Stable inputs,
+moves only `<line>-candidate` to the tested manifest, then reads it back.
+It leaves Edge, Beta, Stable and `latest` untouched.
+
+Open `publication.json` in `<line>-candidate-publication-<run>-<attempt>`
+for the previous and verified digests, linked Beta record, qualification
+artifact and results. If the writer or upload fails, retry the failed job
+in the original run. It can reuse that run's successful qualification
+attempt and verify an already-written tag. Changed inputs require fresh
+qualification. A new run with identical tags skips both tests and writing.
 
 ## Run on one disposable Ubuntu amd64 host
 
@@ -113,5 +149,7 @@ upgrades and cleanup. Only a live run tests the clusters.
 
 ```sh
 uvx --from robotframework==7.5.1 robot --dryrun --outputdir "$(mktemp -d)" test/robot/candidate.robot
-test/promotion/run.sh --suite candidate --suite upgrade --suite workflows --outputdir "$(mktemp -d)"
+out=$(mktemp -d)
+test/promotion/run.sh --suite 'Candidate*' --suite upgrade --suite workflows --outputdir "$out"
+echo "$out/report.html"
 ```
