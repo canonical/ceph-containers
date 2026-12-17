@@ -1,39 +1,18 @@
 #!/usr/bin/env python3
 """Publish a single qualified Ceph manifest under the line's writer lock."""
 
-from hashlib import sha256
-from io import BytesIO
 import json
 import os
 from pathlib import Path
 import re
 import sys
 from urllib.parse import quote
-from zipfile import BadZipFile, ZipFile
 
+from beta_evidence import CLIENTS, check_results, qualification_record
 from ceph_release import (DIGEST, GITHUB_REPO, IMAGE_REPO, RELEASES,
-                          PromotionError, Registry, check_revision, command,
+                          Registry, check_revision,
                           github, read_aliases, receipt_tag, require,
                           verify_receipt)
-
-
-def retained_artifact(artifact_id, name, run_id, sha):
-    """Look up an immutable Actions artifact by ID, including on retries."""
-    require(re.fullmatch(r"[1-9][0-9]*", artifact_id or ""),
-            f"invalid artifact ID for {name}")
-    artifact = github(f"actions/artifacts/{artifact_id}")
-    run = artifact.get("workflow_run") or {}
-    require(str(artifact.get("id")) == artifact_id
-            and artifact.get("name") == name
-            and artifact.get("expired") is False
-            and artifact.get("size_in_bytes", 0) > 0
-            and DIGEST.fullmatch(artifact.get("digest") or "")
-            and str(run.get("id")) == run_id and run.get("head_sha") == sha,
-            f"missing, expired or inconsistent artifact: {name}")
-    return artifact
-
-
-CLIENTS = ("cephadm", "rook")
 
 
 def qualification(needs, run_id, attempt, sha):
@@ -46,50 +25,6 @@ def qualification(needs, run_id, attempt, sha):
                     for job in ("resolve", *CLIENTS)},
         "reports": {job: needs[job]["outputs"] for job in CLIENTS},
     }
-
-
-def check_results(record, line, attempt):
-    subject = record["subject"]
-    digest = subject["digest"]
-    require(subject["line"] == line and line in RELEASES
-            and DIGEST.fullmatch(digest)
-            and subject["image"] == f"{IMAGE_REPO}@{digest}",
-            "unexpected release or digest")
-    require(all(value == "success" for value in record["results"].values()),
-            "both clients must pass")
-    ids = set()
-    for client, report in record["reports"].items():
-        produced = report.get("attempt", "")
-        artifact = report.get("artifact_id", "")
-        require(report.get("digest") == digest
-                and re.fullmatch(r"[1-9][0-9]*", produced)
-                and int(produced) <= int(attempt)
-                and re.fullmatch(r"[1-9][0-9]*", artifact)
-                and artifact not in ids, f"invalid {client} report")
-        ids.add(artifact)
-
-
-def verify_qualification(record, artifact_id, attempt, run_id, sha):
-    line = record["subject"]["line"]
-    name = f"{line}-beta-qualification-{run_id}-{attempt}"
-    artifact = retained_artifact(artifact_id, name, run_id, sha)
-    path = f"repos/{GITHUB_REPO}/actions/artifacts/{artifact_id}/zip"
-    data = command("gh", "api", path)
-    require("sha256:" + sha256(data).hexdigest() == artifact["digest"],
-            "qualification archive checksum mismatch")
-    try:
-        with ZipFile(BytesIO(data)) as archive:
-            require(archive.namelist() == ["qualification.json"]
-                    and archive.infolist()[0].file_size <= 65536,
-                    "invalid qualification archive")
-            saved = json.loads(archive.read("qualification.json"))
-    except (BadZipFile, ValueError) as error:
-        raise PromotionError("unreadable qualification archive") from error
-
-    require(saved == record, "qualification differs from test results")
-    for client, report in record["reports"].items():
-        name = f"{line}-beta-{client}-{run_id}-{report['attempt']}"
-        retained_artifact(report["artifact_id"], name, run_id, sha)
 
 
 def publish(registry, api, subject, cephadm_result, rook_result):
@@ -163,7 +98,8 @@ def main(action):
             and int(attempt) <= int(current), "invalid qualification attempt")
     record = qualification(needs, run_id, attempt, sha)
     check_results(record, env["LINE"], attempt)
-    verify_qualification(record, ref["artifact_id"], attempt, run_id, sha)
+    qualification_record(env["LINE"], ref["artifact_id"], attempt,
+                         run_id, sha, expected=record)
     result = publish(Registry(IMAGE_REPO), github, record["subject"],
                      needs["cephadm"]["result"], needs["rook"]["result"])
     result.update(run_id=run_id, qualification=ref, attempt=current,

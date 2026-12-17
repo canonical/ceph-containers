@@ -1,8 +1,10 @@
 """Three-VM Rook Beta fixture. Run through test/robot/beta.robot."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -273,11 +275,36 @@ class RookBeta:
         self._save("disks", disks)
         require(len(set(files)) == 6, "Shared VM disk backing file")
 
-    def deploy_cluster(self):
+    def deploy_cluster(self, pg_count: int = 0):
         self._run("bash", str(ROBOT_DIR / "deploy-rook-beta"), str(self.out),
                   self.image, self.line, self.policy.rook, self.profile,
-                  timeout=1800, log="deploy.log")
+                  str(pg_count), timeout=1800, log="deploy.log")
         self.object = "qualification-" + uuid4().hex
+
+    def preload_ceph_and_operator_images(self):
+        images = {"ceph": self.image,
+                  "rook": f"docker.io/rook/ceph:{self.policy.rook}"}
+
+        def pull_on_node(node):
+            ssh = ("minikube", "-p", self.profile, "ssh", "--node", node, "--")
+            for role, image in images.items():
+                command = shlex.join(("sudo", "docker", "pull", image))
+                self._run(*ssh, command, timeout=900,
+                          log=f"image-pull-{node}-{role}.log")
+
+        with ThreadPoolExecutor(max_workers=len(self.nodes)) as workers:
+            list(workers.map(pull_on_node, sorted(self.nodes)))
+
+    def fixed_placement_groups_are_ready(self, pg_count: int):
+        props = self._ceph("osd", "pool", "get", "replicapool", "all")
+        observed = self._save("pool-placement-groups", {
+            key: props.get(key)
+            for key in ("pg_num", "pgp_num", "pg_autoscale_mode")
+        })
+        expected = dict(pg_num=pg_count, pgp_num=pg_count,
+                        pg_autoscale_mode="off")
+        require(observed == expected,
+                f"Expected fixed PG layout {expected}, got {observed}")
 
     def storage_is_ready(self, phase):
         healthy(self._save("ceph-status-" + phase, self._ceph("status")))
@@ -288,6 +315,10 @@ class RookBeta:
         require(spec["cephVersion"]["image"] == self.image, "Wrong CR image")
         pods = self._get("pods")["items"]
         roles = pinned_workloads(pods, nodes, self.image, self.line)
+        self.core_containers = {
+            p["metadata"]["name"]: p["metadata"]["uid"] for p in pods
+            if p["metadata"].get("labels", {}).get("app") in
+            ("rook-ceph-mon", "rook-ceph-mgr", "rook-ceph-osd")}
         self._save("images-" + phase, roles)
         operator, = [p for p in pods if p["metadata"].get("labels", {}).get(
             "app") == "rook-ceph-operator"]
@@ -333,23 +364,27 @@ class RookBeta:
         require(len(values) == 1 and float(values[0]) == 1,
                 f"Exporter missing live socket for osd.{osd}")
 
-    def write_test_object(self):
+    def write_test_object(self, name=None):
         payload = os.urandom(64)
         self._kubectl("exec", "-i", TOOLBOX, "--", "rados", "-p",
-                      "replicapool", "put", self.object, "-", data=payload)
+                      "replicapool", "put", name or self.object, "-",
+                      data=payload)
         return payload
 
-    def read_test_object(self):
+    def read_test_object(self, name=None):
         return self._kubectl("exec", TOOLBOX, "--", "rados", "-p",
-                             "replicapool", "get", self.object, "-")
+                             "replicapool", "get", name or self.object, "-")
 
-    def verify_object_placement(self):
+    def verify_object_placement(self, name=None):
         pool = self._get("cephblockpool/replicapool")["spec"]
         require(pool["failureDomain"] == "host"
                 and pool["replicated"]["size"] == 3, "Wrong pool policy")
-        mapping = self._ceph("osd", "map", "replicapool", self.object)
+        name = name or self.object
+        mapping = self._ceph("osd", "map", "replicapool", name)
         self._save("object-placement", mapping)
+        require(mapping["objname"] == name, "Placement for a different object")
         verify_replicas(mapping, self.hosts, self.nodes)
+        return mapping["acting"]
 
     def collect_diagnostics_and_delete_nodes(self):
         if self.work is None:

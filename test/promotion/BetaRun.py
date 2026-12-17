@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 loader = SourceFileLoader("writer", str(ROOT / "scripts/promote-beta"))
 writer = module_from_spec(spec_from_loader(loader.name, loader))
 loader.exec_module(writer)
+import beta_evidence  # noqa: E402
 PIN = "sha256:" + "a" * 64
 NEXT = "sha256:" + "b" * 64
 
@@ -113,7 +114,8 @@ class BetaRun:
         with (tempfile.TemporaryDirectory() as tmp,
               patch.dict(os.environ, self.env, clear=True),
               patch.object(writer, "github", self.metadata),
-              patch.object(writer, "command", return_value=self.zip),
+              patch.object(beta_evidence, "github", self.metadata),
+              patch.object(beta_evidence, "github_get", return_value=self.zip),
               patch.object(writer, "Registry", return_value=registry),
               patch.object(writer, "verify_receipt",
                            return_value=self.subject)):

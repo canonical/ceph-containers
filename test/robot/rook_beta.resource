@@ -7,7 +7,11 @@ A disposable three-node Kubernetes cluster
     Rook.Start Nodes    ${LINE}    ${IMAGE}    ${OUTPUT DIR}
 
 Rook deploys the pinned image and a client writes a RADOS object
-    Rook.Deploy Cluster
+    [Arguments]    ${pg_count}=${0}
+    Rook.Deploy Cluster    ${pg_count}
+    IF    $pg_count
+        Wait Until Keyword Succeeds    6 minutes    10 seconds    Rook.Fixed Placement Groups Are Ready    ${pg_count}
+    END
     Wait Until Keyword Succeeds    6 minutes    10 seconds    Rook.Storage Is Ready    before-io
     Wait Until Keyword Succeeds    3 minutes    10 seconds    Rook.Inspect Running Cluster    before-io
     ${payload}=    Rook.Write Test Object

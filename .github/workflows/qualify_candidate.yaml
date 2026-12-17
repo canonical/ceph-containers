@@ -1,0 +1,62 @@
+name: Qualify Ceph Beta for Candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      line:
+        description: Ceph release
+        type: choice
+        options: [tentacle, squid, quincy]
+        required: true
+      beta_run:
+        description: Run ID that published the current Beta
+        type: string
+        required: true
+      attempt:
+        description: Publication attempt
+        type: string
+        required: true
+        default: '1'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  qualify:
+    if: github.repository == 'canonical/ceph-containers' && github.ref == 'refs/heads/main'
+    runs-on: self-hosted-linux-amd64-noble-large
+    timeout-minutes: 540
+    steps:
+      - uses: actions/checkout@v4.3.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-crane
+      - name: Verify Beta publication and select the Stable baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LINE: ${{ inputs.line }}
+          RUN: ${{ inputs.beta_run }}
+          ATTEMPT: ${{ inputs.attempt }}
+        run: |
+          mkdir "$RUNNER_TEMP/candidate"
+          python3 -B scripts/candidate.py "$LINE" "$RUN" "$ATTEMPT" "$RUNNER_TEMP/candidate/inputs.json"
+      - uses: astral-sh/setup-uv@v7.6.0
+        with:
+          version: '0.13.10'
+      - name: Prepare the disposable host
+        run: |
+          test/robot/setup-beta-runner rook
+          test/robot/setup-beta-runner cephadm
+      - name: Run Rook, Cephadm and any same-series upgrade in order
+        run: |
+          # Refresh libvirt and KVM group membership for this process.
+          sudo -u "$USER" env "HOME=$HOME" "PATH=$PATH" \
+            uv run --no-project --with-requirements test/robot/requirements-cephadm-smoke.txt \
+            python -B test/robot/run_candidate.py "$RUNNER_TEMP/candidate"
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with:
+          name: ${{ inputs.line }}-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate
+          if-no-files-found: warn

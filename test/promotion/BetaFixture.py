@@ -19,6 +19,7 @@ class BetaFixture:
         sys.path.insert(0, str(root / "scripts"))
         import ceph_release
         self.resolve = ceph_release.resolve
+        self.PromotionError = ceph_release.PromotionError
         path = root / "scripts/promote-beta"
         assert path.is_file(), "Production beta helper is missing"
         self.beta = SimpleNamespace(**runpy.run_path(str(path)))
@@ -97,7 +98,7 @@ class BetaFixture:
 
         def read(tag, optional=False):
             if self.read_error and tag.startswith("tentacle-beta"):
-                raise self.beta.PromotionError("registry denied the request")
+                raise self.PromotionError("registry denied the request")
             return manifest(tag, optional=optional)
 
         no_write = AssertionError("resolve must not write")
@@ -137,7 +138,7 @@ class BetaFixture:
             if alias == "tentacle-beta" and self.second_write:
                 wrong, self.second_write = self.second_write, None
                 if wrong == "fail":
-                    raise self.beta.PromotionError("injected registry failure")
+                    raise self.PromotionError("injected registry failure")
                 digest = wrong
             tag(digest, alias)
 

@@ -126,6 +126,25 @@ Edge Advancing After The Platform Write Leaves The Second Alias Untouched
         And Only These Tags Changed    ${line}-beta-amd64
     END
 
+Candidate Runs On One Machine With Read Only Permissions
+    Given The Workflow    qualify_candidate
+    When The Workflow Is Loaded
+    Then Should Be Equal    ${{list($jobs)}}    ${{['qualify']}}
+    And Should Be Equal    ${{list($workflow['on'])}}    ${{['workflow_dispatch']}}
+    And Should Be Equal    ${workflow}[permissions]    ${{dict(contents='read', actions='read')}}
+    And Dictionary Should Not Contain Key    ${jobs}[qualify]    permissions
+    And Should Contain    ${jobs}[qualify][if]    refs/heads/main
+    And Should Be True    int($jobs['qualify']['timeout-minutes']) > 240
+
+Later Candidate Dispatches Cannot Replace Pending Runs
+    Given The Workflow    qualify_candidate
+    When The Workflow Is Loaded
+    Then Dictionary Should Not Contain Key    ${workflow}    concurrency
+    And Dictionary Should Not Contain Key    ${jobs}[qualify]    concurrency
+    And Should Be Equal As Integers    ${jobs}[qualify][timeout-minutes]    540
+    ${upload}=    Evaluate    next(s for s in $jobs['qualify']['steps'] if s.get('uses', '').startswith('actions/upload-artifact@'))
+    And Should Be Equal    ${upload}[with][name]    \${{ inputs.line }}-candidate-\${{ github.run_id }}-\${{ github.run_attempt }}
+
 *** Keywords ***
 The Publisher Names Are Listed
     ${files}=    List Files In Directory    ${CURDIR}/../../.github/workflows

@@ -8,6 +8,7 @@ from typing import NamedTuple
 import re
 import subprocess
 import sys
+import time
 from urllib.parse import quote
 
 import edge_publisher
@@ -122,11 +123,31 @@ class Registry:
         command("crane", "tag", f"{self.repo}@{digest}", alias)
 
 
-def github(path, paginate=False):
+def github_get(path, paginate=False):
+    """Retry timed-out Actions reads at the original GitHub endpoint."""
     flags = ("--paginate", "--slurp") if paginate else ()
-    return json.loads(
-        command("gh", "api", *flags, f"repos/{GITHUB_REPO}/{path}")
-    )
+    endpoint = f"repos/{GITHUB_REPO}/{path}"
+    target = path.partition("?")[0]
+    for attempt in range(1, 4):
+        try:
+            return command("gh", "api", *flags, endpoint)
+        except subprocess.TimeoutExpired:
+            reason = "request timed out"
+        except PromotionError as exc:
+            # gh can print a temporary signed download URL on failure.
+            if not str(exc).endswith("net/http: TLS handshake timeout"):
+                error = re.sub(r'https?://[^"\s]+', '[URL]', str(exc))
+                raise PromotionError(error) from None
+            reason = "TLS handshake timeout"
+        if attempt == 3 or not path.startswith("actions/"):
+            raise PromotionError(f"GET {target} failed: {reason}")
+        print(f"GET {target} failed: {reason}. Retrying in {attempt}s.",
+              file=sys.stderr)
+        time.sleep(attempt)
+
+
+def github(path, paginate=False):
+    return json.loads(github_get(path, paginate))
 
 
 def read_aliases(registry, aliases, optional=False):
