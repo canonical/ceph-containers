@@ -25,6 +25,19 @@ Before cutover, record the previous Stable digest, verify rollback, obtain
 approval for the tested digest and retire competing writers. Leave `latest`
 unchanged. Missing evidence or approval leaves Stable untouched.
 
+### Stable tags at cutover
+
+For each approved digest, create and verify a permanent tag of the form
+`<ceph-version>-stable-<YYYYMMDD>` using the UTC promotion date. Record
+the tag and digest in the publication receipt before moving `<line>-stable`
+to that digest. For example, a Tentacle promotion on 21 December 2026
+would keep `20.2.4-stable-20261221` even after `tentacle-stable` moves on.
+
+Allow one promotion per release line per UTC date. A retry may reuse the
+dated tag after verifying the same digest. Reject a different digest for
+that line on the same date. Never overwrite a dated tag or prune a digest
+that has reached Stable.
+
 ## Check the suite locally
 
 From the repository root, install [the offline prerequisites](../promotion/README.md).
