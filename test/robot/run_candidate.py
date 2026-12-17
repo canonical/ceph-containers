@@ -17,11 +17,7 @@ def live_evidence(folder, inputs, prior):
     source = inputs["stable"] if upgrade else inputs["image"]
     path = folder / "samples.jsonl"
     rows = [json.loads(line) for line in path.read_text().splitlines()]
-    times = [0] if upgrade else range(0, DURATION + 1, CHECKPOINT)
-    if len(rows) != len(times):
-        raise ValueError(f"Incomplete {folder.name} evidence: "
-                         f"expected {len(times)} samples, got {len(rows)}")
-    if not rows[0].get("fsid"):
+    if not rows or not rows[0].get("fsid"):
         raise ValueError(f"Missing cluster ID in {folder.name} evidence")
     if any(rows[0]["fsid"] == other["fsid"] for other in prior.values()):
         raise ValueError(f"Reused cluster in {folder.name} evidence")
@@ -29,11 +25,22 @@ def live_evidence(folder, inputs, prior):
     expected = dict(client=client, fsid=rows[0]["fsid"], health="HEALTH_OK",
                     source=source.split("@")[1],
                     digest=inputs["image"].split("@")[1])
+    return verify_samples(rows, expected, last, upgrade)
+
+
+def verify_samples(rows, expected, last=0, upgrade=False):
+    """Validate a single pinned phase, including its full checkpoint series."""
+    client = expected["client"]
+    label = "upgrade" if upgrade else client
+    times = [0] if upgrade else range(0, DURATION + 1, CHECKPOINT)
+    if len(rows) != len(times):
+        raise ValueError(f"Incomplete {label} evidence: "
+                         f"expected {len(times)} samples, got {len(rows)}")
     objects = set()
     for due, row in zip(times, rows):
         stamp = row.get("time")
         phase = "upgraded" if upgrade else f"sample-{due}"
-        where = f"{folder.name} evidence at {phase}"
+        where = f"{label} evidence at {phase}"
         if not (type(stamp) in (int, float) and math.isfinite(stamp)
                 and stamp > last):
             raise ValueError(f"Invalid or unordered timestamp in {where}")

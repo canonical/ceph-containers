@@ -21,6 +21,10 @@ jobs:
           version: '0.13.10'
       - name: Check helper functions
         run: python3 -m unittest discover -s test/unit -v
+      - name: Check the Testflinger soak suite without provisioning
+        run: |
+          uvx --from robotframework==7.5.1 robot --dryrun \
+            --outputdir "$RUNNER_TEMP/promotion-results/stable-dryrun" test/robot/stable_soak.robot
       - name: Run release validation scenarios against a disposable registry
         run: test/promotion/run.sh --outputdir "$RUNNER_TEMP/promotion-results"
       - name: Upload Robot reports

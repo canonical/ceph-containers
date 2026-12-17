@@ -302,6 +302,13 @@ class SmokeTests(unittest.TestCase):
             self.assertNotIn("secret-value",
                              (Path(tmp) / "commands.log").read_text())
 
+    def test_malformed_ceph_key_is_redacted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            commands = smoke.Commands(Path(tmp))
+            self.assertEqual(
+                commands.redact("type=key val=abc+/123=: Malformed input"),
+                "type=key val=[REDACTED]: Malformed input")
+
     def test_diagnostics_dont_export_service_specs_or_other_instances(self):
         with tempfile.TemporaryDirectory() as tmp:
             cluster = smoke.Cluster(Path("candidate.rock"), Path(tmp))
