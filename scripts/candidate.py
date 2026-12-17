@@ -11,6 +11,10 @@ from ceph_release import (DIGEST, GITHUB_REPO, IMAGE_MEDIA_TYPES, IMAGE_REPO,
                           read_aliases, require)
 
 
+class UnpublishedAttempt(PromotionError):
+    """The run has no completed, successful publication for this release."""
+
+
 def publication(line, run_id, attempt):
     require(all(re.fullmatch(r"[1-9][0-9]*", n) for n in (run_id, attempt)),
             "expected a Beta run ID and attempt")
@@ -24,14 +28,16 @@ def publication(line, run_id, attempt):
             and run["event"] in ("schedule", "workflow_dispatch")
             and run["head_branch"] == "main" and SOURCE.fullmatch(sha),
             "untrusted Beta run")
-    require(run["status"] == "completed", "Beta run has not finished")
+    if run["status"] != "completed":
+        raise UnpublishedAttempt("Beta run has not finished")
     # A failed sibling release does not invalidate a successful publication.
     jobs = github(f"{path}/jobs?per_page=100")["jobs"]
     writers = [j for j in jobs if j["name"] == f"release ({line}) / publish"]
-    require(len(writers) == 1 and writers[0]["conclusion"] == "success"
-            and str(writers[0]["run_attempt"]) == attempt
+    require(len(writers) == 1 and str(writers[0]["run_attempt"]) == attempt
             and writers[0]["head_sha"] == sha,
             "missing successful Beta writer")
+    if writers[0]["conclusion"] != "success":
+        raise UnpublishedAttempt("missing successful Beta writer")
     name = f"{line}-beta-publication-{run_id}-{attempt}"
     items = github(f"actions/runs/{run_id}/artifacts?name={name}")["artifacts"]
     require(len(items) == 1, "missing or ambiguous publication record")

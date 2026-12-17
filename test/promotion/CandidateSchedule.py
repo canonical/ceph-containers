@@ -53,6 +53,8 @@ class CandidateSchedule:
             return self.proof
         if (run, attempt) == ("124", "1"):
             return dict(publication=dict(digest=NEXT))
+        if run == "128":
+            raise plan.UnpublishedAttempt("Beta run has not finished")
         raise ValueError("unverified Beta publication")
 
     @keyword

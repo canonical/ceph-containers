@@ -5,7 +5,7 @@ import json
 import os
 import re
 
-from candidate import publication
+from candidate import UnpublishedAttempt, publication
 from ceph_release import (GITHUB_REPO, IMAGE_REPO, RELEASES, PromotionError,
                           Registry, github, read_aliases, require)
 
@@ -54,7 +54,15 @@ def select(registry, line, dry_run, run_id="", attempt=""):
     records = ([(run_id, attempt or "1")] if run_id
                else published_attempts(line))
     for run, number in records:
-        proof = publication(line, run, number)
+        try:
+            proof = publication(line, run, number)
+        except UnpublishedAttempt as error:
+            # An artifact can appear before its writer or siblings finish.
+            # A pinned manual request must never switch to another run.
+            if run_id:
+                raise
+            print(f"Skipping Beta {run}/{number}: {error}")
+            continue
         if proof["publication"]["digest"] == digest:
             return dict(result, state="qualify", beta_run=run, attempt=number)
     raise PromotionError("no verified publication for the current Beta digest")

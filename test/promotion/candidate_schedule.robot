@@ -66,6 +66,22 @@ An Absent Candidate Can Use A Matching Publication From An Earlier Page
     And Should Be Equal    ${selection}[current]    absent
     And The Publication Lookups Were    quincy/124/1    quincy/123/3
 
+An Unfinished Writer Does Not Hide A Verified Record For The Same Digest
+    Given A Candidate Channel    tentacle
+    And A Beta Record    123    3
+    And A Beta Record    128    1
+    When Candidate Is Selected
+    Then Should Be Equal    ${selection}[beta_run]    123
+    And The Publication Lookups Were    tentacle/128/1    tentacle/123/3
+
+An Explicitly Pinned Unfinished Run Cannot Substitute An Earlier Publication
+    Given A Candidate Channel    tentacle
+    And A Beta Record    123    3
+    When Selection Is Attempted    128    1
+    Then Should Be Equal    ${status}    FAIL
+    And Should Contain    ${error}    Beta run has not finished
+    And The Publication Lookups Were    tentacle/128/1
+
 A Manual Run Can Pin A Specific Publication Attempt
     Given A Candidate Channel    squid
     When Candidate Is Selected    ${True}    123    3
