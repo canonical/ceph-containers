@@ -2,9 +2,6 @@ name: Release 03 · Promote Beta to Candidate
 run-name: Candidate · ${{ inputs.line || 'all releases' }} · ${{ inputs.dry_run && 'rehearsal' || 'promotion' }}
 
 on:
-  schedule:
-    # 21:47 IST. The plan job selects alternate days across month boundaries.
-    - cron: '17 16 * * *'
   workflow_dispatch:
     inputs:
       line:
@@ -19,7 +16,7 @@ on:
         description: Publication attempt for a specified run (defaults to 1)
         type: string
       dry_run:
-        description: Force qualification without publishing Candidate
+        description: Rehearsal only (false skips the run)
         type: boolean
         required: true
         default: true
@@ -28,7 +25,10 @@ permissions: {}
 
 jobs:
   plan:
-    if: github.repository == 'canonical/ceph-containers' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'canonical/ceph-containers' &&
+      github.ref == 'refs/heads/test/ceph-2180-candidate-rehearsal' &&
+      github.event_name == 'workflow_dispatch' && inputs.dry_run
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -40,6 +40,17 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          version: '0.13.10'
+      - name: Check read-only rehearsal controls
+        run: test/promotion/run.sh --suite workflows --outputdir "$RUNNER_TEMP/control-results"
+      - name: Retain rehearsal control reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rehearsal-controls-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/control-results
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -56,14 +67,12 @@ jobs:
     concurrency:
       group: ceph-${{ matrix.line }}-candidate-${{ github.event_name == 'schedule' && 'scheduled' || github.run_id }}
       cancel-in-progress: false
-    # Only the isolated publish job in the called workflow receives write access.
     permissions:
       actions: read
       contents: read
-      packages: write
     uses: ./.github/workflows/candidate_line.yaml
     with:
       line: ${{ matrix.line }}
       beta_run: ${{ inputs.beta_run || '' }}
       attempt: ${{ inputs.attempt || '' }}
-      dry_run: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run != 'false' }}
+      dry_run: true

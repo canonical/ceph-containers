@@ -26,7 +26,10 @@ env:
 
 jobs:
   resolve:
-    if: github.repository == 'canonical/ceph-containers' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'canonical/ceph-containers' &&
+      github.ref == 'refs/heads/test/ceph-2180-candidate-rehearsal' &&
+      github.event_name == 'workflow_dispatch' && inputs.dry_run
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -107,41 +110,8 @@ jobs:
       - *checkout
       - *crane
       - name: Recheck the reports and live inputs without publishing
-        env: &evidence
+        env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT_ID: ${{ needs.qualify.outputs.artifact_id }}
           QUALIFICATION_ATTEMPT: ${{ needs.qualify.outputs.attempt }}
         run: python3 -B scripts/promote_candidate.py "$LINE" "$ARTIFACT_ID" "$QUALIFICATION_ATTEMPT"
-
-  publish:
-    needs: [resolve, qualify]
-    if: >-
-      !cancelled() && !inputs.dry_run && github.repository == 'canonical/ceph-containers' &&
-      github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
-      needs.resolve.result == 'success' && needs.resolve.outputs.state == 'qualify' && needs.qualify.result == 'success'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    # Serialize the last source check and tag update with the Beta writer.
-    concurrency:
-      group: ceph-${{ inputs.line }}-beta-writer
-      cancel-in-progress: false
-    permissions:
-      actions: read
-      contents: read
-      packages: write
-    steps:
-      - *checkout
-      - *crane
-      - uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-      - name: Recheck the reports and publish the verified digest
-        env: *evidence
-        run: python3 -B scripts/promote_candidate.py "$LINE" "$ARTIFACT_ID" "$QUALIFICATION_ATTEMPT" --publish
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: ${{ inputs.line }}-candidate-publication-${{ github.run_id }}-${{ github.run_attempt }}
-          path: publication.json
-          if-no-files-found: error

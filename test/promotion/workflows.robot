@@ -126,19 +126,15 @@ Edge Advancing After The Platform Write Leaves The Second Alias Untouched
         And Only These Tags Changed    ${line}-beta-amd64
     END
 
-Candidate Checks The Calendar Before Running Independent Releases
+The Rehearsal Is Manual And Cannot Request A Package Writer
     Given The Workflow    qualify_candidate
     When The Workflow Is Loaded
-    Then Should Start With    ${workflow}[name]    Release 03 ·
-    And Should Be Equal    ${workflow}[on][schedule][0][cron]    17 16 * * *
-    And Should Be Equal    ${workflow}[on][workflow_dispatch][inputs][dry_run][default]    true
-    And Should Contain    ${jobs}[plan][if]    refs/heads/main
-    And Should Be Equal    ${jobs}[release][if]    needs.plan.outputs.lines != '[]'
-    And Should Be Equal    ${jobs}[release][strategy][fail-fast]    false
-    And Should Be Equal    ${jobs}[release][uses]    ./.github/workflows/candidate_line.yaml
-    And Should Be Equal    ${jobs}[release][with][dry_run]    \${{ github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run != 'false' }}
-    And Should Contain    ${jobs}[release][concurrency][group]    github.event_name == 'schedule' && 'scheduled' || github.run_id
-    And Should Be Equal    ${jobs}[release][concurrency][cancel-in-progress]    false
+    Then Should Be Equal    ${{list($workflow['on'])}}    ${{['workflow_dispatch']}}
+    And Should Contain    ${jobs}[plan][if]    refs/heads/test/ceph-2180-candidate-rehearsal
+    And Should Contain    ${jobs}[plan][if]    github.event_name == 'workflow_dispatch' && inputs.dry_run
+    And Should Be Equal    ${jobs}[release][with][dry_run]    true
+    And Should Be Equal    ${jobs}[release][permissions]    ${{dict(actions='read', contents='read')}}
+    And Should Not Contain    ${{str($workflow)}}    write
 
 Matching Digests Cannot Reserve The Candidate Soak Runner
     Given The Workflow    candidate_line
@@ -162,28 +158,12 @@ A Rehearsal Rechecks The Same Evidence Without Registry Write Access
     And Should Be Equal    ${workflow}[permissions]    ${{dict(contents='read', actions='read')}}
     And Dictionary Should Not Contain Key    ${jobs}[verify]    permissions
     ${check}=    Set Variable    ${jobs}[verify][steps][-1]
-    ${write}=    Evaluate    next(s for s in $jobs['publish']['steps'] if '--publish' in s.get('run', ''))
-    And Should Be Equal    ${check}[env]    ${write}[env]
+    And Dictionary Should Not Contain Key    ${jobs}    publish
+    And Should Not Contain    ${{str($workflow)}}    write
+    And Should Not Contain    ${{str($workflow)}}    --publish
     And Should Be Equal    ${check}[env][ARTIFACT_ID]    \${{ needs.qualify.outputs.artifact_id }}
     And Should Be Equal    ${check}[run]    python3 -B scripts/promote_candidate.py "$LINE" "$ARTIFACT_ID" "$QUALIFICATION_ATTEMPT"
-    And Should Be Equal    ${write}[run]    ${check}[run] --publish
-    And Should Not Contain    ${{str($jobs['verify']['steps'])}}    docker/login-action
-
-Only A Successful Non Rehearsal Can Write Candidate Under The Beta Lock
-    Given The Workflow    candidate_line
-    When The Workflow Is Loaded
-    Then Should Be Equal    ${jobs}[publish][permissions][packages]    write
-    And Should Be Equal    ${jobs}[publish][runs-on]    ubuntu-24.04
-    And Should Contain    ${jobs}[publish][if]    !inputs.dry_run
-    And Should Contain    ${jobs}[publish][if]    refs/heads/main
-    And Should Contain    ${jobs}[publish][if]    needs.resolve.outputs.state == 'qualify'
-    ${beta}=    Load Workflow    beta_line
-    And Should Be Equal    ${jobs}[publish][concurrency]    ${beta}[jobs][publish][concurrency]
-    FOR    ${job}    IN    resolve    qualify
-        And Dictionary Should Not Contain Key    ${jobs}[${job}]    permissions
-        And List Should Contain Value    ${jobs}[publish][needs]    ${job}
-        And Should Contain    ${jobs}[publish][if]    needs.${job}.result == 'success'
-    END
+    And Should Not Contain    ${{str($workflow)}}    docker/login-action
 
 *** Keywords ***
 The Publisher Names Are Listed
