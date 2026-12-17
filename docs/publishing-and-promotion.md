@@ -19,15 +19,16 @@ publication failed, retry that job. Beta requires the public receipt.
 
 ### Tentacle revisions and inventory
 
-Each `main` build stages a revision such as
+Each Tentacle Edge build on `main` stages a revision such as
 `20.2.4-amd64-20261217T075739932Z`. It identifies the Ceph version, OCI
 architecture and UTC build timestamp to the millisecond. The publisher
-requires GHCR to confirm that the tag is unused. It never reassigns a
-revision. A staged revision alone gives no assurance that Edge passed.
+requires GHCR to confirm that the tag is unused and uses it as a permanent
+build identifier.
 
 The publisher pulls the staged manifest by digest. It verifies the
 `ceph=True` label, the installed `ceph-common` package and the output of
-`ceph --version`. It attaches three files to a draft GitHub release.
+`ceph --version`. After the checks pass, it attaches three files to a draft
+GitHub release before moving Edge.
 
 | File | Contents |
 | --- | --- |
@@ -45,7 +46,6 @@ and platform tags for each architecture.
 The [public prerelease](https://github.com/canonical/ceph-containers/releases)
 uses the tag `rock/tentacle/<version>/<architecture>/<timestamp>`. Its notes
 link the revision and digest to the source commit and qualification run.
-The Tentacle publisher leaves Beta, Stable and `latest` unchanged.
 
 ## Beta from main
 

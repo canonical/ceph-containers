@@ -1,70 +1,69 @@
 # Ceph rocks
 
-Canonical publishes Ubuntu LTS container images for [Ceph][ceph]
-at [`ghcr.io/canonical/ceph`][registry]. These [rocks][rocks] run on
-Linux amd64 with [cephadm][cephadm] or [Rook][rook].
+Home to Ubuntu based Ceph [OCI][wikipedia-oci] images.
 
-## Try an image
+## What is a rock?
 
-Use Docker to check the Ceph version in Tentacle Beta without starting a
-cluster.
+[Rocks][definition-rocks] are a new generation of secure, stable, and
+OCI-compliant container images, based on Ubuntu LTS releases. They are
+interoperable with all OCI compliant tools. For enthusiasts, we recommend
+checking out our [Hacking Guide](HACKING.md).
 
-```sh
-image=ghcr.io/canonical/ceph:tentacle-beta
-docker pull "$image"
-docker run --rm --entrypoint ceph "$image" --version
-```
+## Using Ceph rocks
 
-Tentacle reports a `20.2.x` version. To try another release, replace
-`tentacle-beta` with a tag from the table.
+Ceph rocks are available via our [GitHub Packages Container
+registry][github-ceph-containers-registry]. They are compatible with popular
+containerised Ceph deployment tools such as:
 
-## Choose a release
+* [Cephadm][ubuntu-discourse-cephadm]
+* [Rook][ubuntu-discourse-ceph-rook]
 
-| Ceph release | Ubuntu base | Beta | Edge |
-| --- | --- | --- | --- |
-| Tentacle (20.2) | 26.04 LTS | `tentacle-beta` | `tentacle-edge` |
-| Squid (19.2) | 24.04 LTS | `squid-beta` | `squid-edge` |
-| Quincy (17.2) | 22.04 LTS | `quincy-beta` | `quincy-edge` |
+### Release cadence
 
-Both channels are for testing. Choose **Beta** for an image that has passed
-cluster tests with both cephadm and Rook. Choose **Edge** to try the latest
-build that passed the image checks.
+Scheduled publishing for Tentacle, Squid and Quincy covers Edge and Beta.
 
-## Use the same image across a cluster
+- **Edge** builds are scheduled twice daily at 10:17 and 22:17 UTC.
+- **Beta** checks for a new Edge image daily at 13:17 UTC. Promotion
+  requires both Cephadm and Rook tests to pass.
 
-Channel tags move as new builds pass testing. To use the exact image you
-tested, copy the `Digest` from [`docker pull`][digest] and use
-`ghcr.io/canonical/ceph@sha256:…` with the full digest.
-
-- **[cephadm][cephadm]** — Pass the image reference to `--image` before
-  the `bootstrap` subcommand.
-- **[Rook][rook]** — Set `spec.cephVersion.image` in the `CephCluster`
-  resource to the image reference.
-
-Each [Edge release][releases] includes the source commit, image digest
-and package inventory.
+See the [publishing and promotion guide](docs/publishing-and-promotion.md)
+for details.
 
 ## Supported features
 
-| Feature | cephadm | Rook |
-| --- | --- | --- |
-| Cluster status, process and service listings, dashboard | Supported | Supported |
-| Host, device and OSD management, RBD mirroring | Supported | Supported |
-| RADOS Gateway, daemon status, upgrades | Supported | Requires operator intervention |
-| Host maintenance and iSCSI | Supported | Unsupported |
-| Loki, Prometheus, Alertmanager and Node Exporter | Supported | Unsupported |
+Our rocks support two backends: Cephadm and Rook. The features that each
+support are given below.
 
-## Contributing
+| Feature | Cephadm | Rook |
+| ------- | ------- | ---- |
+| Status | &#x1F7E2; | &#x1F7E2; |
+| ps | &#x1F7E2; | &#x1F7E2; |
+| ls | &#x1F7E2; | &#x1F7E2; |
+| Hosts | &#x1F7E2; | &#x1F7E2; |
+| Device ops | &#x1F7E2; | &#x1F7E2; |
+| Dashboard | &#x1F7E2; | &#x1F7E2; |
+| OSD ops | &#x1F7E2; | &#x1F7E2; |
+| RBD Mirror | &#x1F7E2; | &#x1F7E2; |
+| RadosGW | &#x1F7E2; | &#x1F7E1; |
+| Daemon status | &#x1F7E2; | &#x1F7E1; |
+| Upgrade | &#x1F7E2; | &#x1F7E1; |
+| Hosts (maintenance) | &#x1F7E2; | &#x1F534; |
+| ISCSI | &#x1F7E2; | &#x1F534; |
+| Loki | &#x1F7E2; | &#x1F534; |
+| Prometheus | &#x1F7E2; | &#x1F534; |
+| Alert manager | &#x1F7E2; | &#x1F534; |
+| Node exporter | &#x1F7E2; | &#x1F534; |
 
-- [Build a rock locally](HACKING.md#build-guide)
-- [Run the Cephadm tests](test/README.md) or [check releases offline](test/promotion/README.md)
-- [Publish images and promote releases](docs/publishing-and-promotion.md)
-- [Report a security issue](SECURITY.md)
+**Legend**
 
-[ceph]: https://docs.ceph.com/en/latest/
-[registry]: https://github.com/canonical/ceph-containers/pkgs/container/ceph
-[rocks]: https://ubuntu.com/containers/rockcraft/docs/latest/explanation/rocks/
-[cephadm]: https://docs.ceph.com/en/latest/cephadm/
-[rook]: https://rook.io/docs/rook/latest-release/Getting-Started/intro/
-[digest]: https://docs.docker.com/reference/cli/docker/image/pull/#pull-an-image-by-digest-immutable-identifier
-[releases]: https://github.com/canonical/ceph-containers/releases
+&#x1F7E2; : fully supported  
+&#x1F7E1; : _technically_ supported - requires operator intervention  
+&#x1F534; : not supported
+
+<!-- LINKS -->
+
+[wikipedia-oci]: https://en.wikipedia.org/wiki/Open_Container_Initiative
+[definition-rocks]: https://canonical-rockcraft.readthedocs-hosted.com/en/latest/explanation/rocks/#rocks-explanation
+[github-ceph-containers-registry]: https://github.com/canonical/ceph-containers/pkgs/container/ceph
+[ubuntu-discourse-cephadm]: https://discourse.ubuntu.com/t/32408
+[ubuntu-discourse-ceph-rook]: https://discourse.ubuntu.com/t/32565
