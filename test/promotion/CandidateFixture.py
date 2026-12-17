@@ -18,7 +18,7 @@ import candidate  # noqa: E402
 import candidate_io  # noqa: E402
 import CandidateSoak as soak  # noqa: E402
 from cephadm_fixture import Cluster  # noqa: E402
-from rook_smoke import RookBeta  # noqa: E402
+from rook_smoke import RELEASES, RookBeta  # noqa: E402
 import run_candidate  # noqa: E402
 
 
@@ -230,6 +230,19 @@ class CandidateFixture:
     @keyword
     def check_candidate_pool_layout(self):
         self.rook_pool.fixed_placement_groups_are_ready(8)
+
+    @keyword
+    def simulate_candidate_image_preload(self, line):
+        rook = RookBeta()
+        rook.profile = "beta"
+        rook.nodes = {"beta", "beta-m02", "beta-m03"}
+        rook.image = "ghcr.io/canonical/ceph@" + PIN
+        rook.policy = RELEASES[line]
+        rook._run = Mock()
+        rook.preload_ceph_and_operator_images()
+        pulls = sorted((call.args[5], call.args[-1])
+                       for call in rook._run.call_args_list)
+        return rook.image, pulls
 
     def _rook(self, folder):
         rook = RookBeta()

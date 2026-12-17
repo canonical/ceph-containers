@@ -1,8 +1,10 @@
 """Three-VM Rook Beta fixture. Run through test/robot/beta.robot."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -278,6 +280,20 @@ class RookBeta:
                   self.image, self.line, self.policy.rook, self.profile,
                   str(pg_count), timeout=1800, log="deploy.log")
         self.object = "qualification-" + uuid4().hex
+
+    def preload_ceph_and_operator_images(self):
+        images = {"ceph": self.image,
+                  "rook": f"docker.io/rook/ceph:{self.policy.rook}"}
+
+        def pull_on_node(node):
+            ssh = ("minikube", "-p", self.profile, "ssh", "--node", node, "--")
+            for role, image in images.items():
+                command = shlex.join(("sudo", "docker", "pull", image))
+                self._run(*ssh, command, timeout=900,
+                          log=f"image-pull-{node}-{role}.log")
+
+        with ThreadPoolExecutor(max_workers=len(self.nodes)) as workers:
+            list(workers.map(pull_on_node, sorted(self.nodes)))
 
     def fixed_placement_groups_are_ready(self, pg_count: int):
         props = self._ceph("osd", "pool", "get", "replicapool", "all")
