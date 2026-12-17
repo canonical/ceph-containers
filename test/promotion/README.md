@@ -19,7 +19,8 @@ Open `$out/report.html` or `$out/log.html`. The run also writes
 - `workflows.robot` checks schedule coverage, isolation, permissions and
   the release writer's treatment of failed or stale results and retries.
 - `candidate.robot` checks [Candidate qualification](../robot/candidate.md),
-  including input verification, soak failures and cleanup between clusters.
+  including direct Beta deployments, the full soak after a rolling upgrade,
+  data loss, daemon restarts and cleanup between clusters.
 - `upgrade.robot` runs the Cephadm upgrade keyword for all three releases
   with simulated Ceph and Skopeo responses.
 - `tentacle.robot` exercises the real registry path, including partial

@@ -22,7 +22,7 @@ latest run found no changes.
 
 ## Run on one disposable Ubuntu amd64 host
 
-Allow about 6½ hours before any upgrade. CI reserves up to nine hours
+Allow about 6½ hours plus time for any upgrade. CI reserves up to nine hours
 for setup, both soaks, the optional upgrade and cleanup. Use the
 [Beta prerequisites](../../docs/publishing-and-promotion.md#run-the-two-tests-locally)
 for **both** clients, including KVM, Minikube, libvirt, LXD, Rockcraft,
@@ -53,17 +53,22 @@ uv run --no-project --with-requirements test/robot/requirements-cephadm-smoke.tx
    that the domains and disk directory are gone before it starts Cephadm.
    The disposable Rook cluster disables PG autoscaling and starts the test
    with eight placement groups in the replicated pool.
-2. Cephadm runs on three fresh LXD VMs. The first VM pulls the fixture
-   registry from Amazon ECR Public. If the pull fails, it tries the same
-   pinned manifest at `mirror.gcr.io`. Both tests use the same Beta digest.
-   Cephadm starts one client container from that image before the soak
-   and reuses it for each batch. Each cluster runs the same three-hour
-   workload once healthy.
-3. If available, start a new Cephadm cluster on same-series Stable, write
-   data, upgrade to Beta and check old and new data. Check `<line>-stable`
-   and `<line>-stable-amd64`. Skip only when both are absent or Stable
-   already matches Beta. Lookup errors, conflicting tags, a newer Stable
-   point release or a different series fail qualification.
+2. Cephadm uses one cluster of three fresh LXD VMs. The first VM pulls the
+   fixture registry from Amazon ECR Public. If the pull fails, it tries the
+   same pinned manifest at `mirror.gcr.io`. The resolver checks
+   `<line>-stable` and `<line>-stable-amd64` before either cluster starts.
+   - With a distinct same-series Stable digest, deploy Stable, write a
+     persistent object and roll the cluster to the pinned Beta digest.
+     Verify the running daemons, health, cluster ID, original data and a
+     fresh write before starting the soak. A failed upgrade stops the run.
+   - If both tags are absent or Stable already matches Beta, deploy Beta
+     directly and seed the object there. Only the upgrade is skipped.
+     Lookup errors, conflicting tags, a newer Stable point release or a
+     different series fail qualification.
+3. Run the full three-hour Cephadm soak on the same cluster. The timer
+   starts once the Beta client container is running. Each batch reuses that
+   client. After an upgrade, checkpoints read the original Stable object and
+   check for restarts against the daemon IDs recorded after the rollout.
 
 ## What the soak verifies
 
@@ -87,12 +92,13 @@ stays until teardown. Rook must place each checkpoint on three separate hosts.
 
 A failed test or cleanup stops the run. Check `qualification.json` for the
 inputs, phase results, cluster IDs, first and last sample times and counts.
-Each phase needs a distinct cluster ID. Sample times must increase across
-all phases. Each phase must use a new object for each sample.
-A pass requires 9,000 completed cycles and 37 valid checkpoints per soak,
-plus one readback on the upgraded cluster when applicable. Each phase
-has `report.html`, `log.html`,
-`output.xml` and diagnostics. Successful probes append to `samples.jsonl`.
+The `rook/` and `cephadm/` directories each contain `report.html`, `log.html`,
+`output.xml`, diagnostics and `samples.jsonl`. The clusters must have distinct
+IDs. Each soak requires 9,000 cycles and 37 checkpoints. For a rolling
+upgrade, the first row in `cephadm/samples.jsonl` is an extra `upgraded`
+observation. It must precede all 37 checkpoints and share their cluster ID,
+Stable source digest, Beta target digest and original object name. Sample
+times must increase throughout the run. Each probe writes a fresh object.
 Each soak sample records the cycles completed when the checkpoint started,
 Ceph bytes used and each VM's cumulative CPU ticks and available memory.
 Use changes between samples to inspect resource trends. Rook samples also list the

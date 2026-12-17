@@ -95,7 +95,8 @@ class CandidateFixture:
     @keyword
     def change_candidate_input(self, field, value):
         if field == "stable":
-            self.beta.tags[f"{self.beta.line}-stable"] = NEXT
+            self.beta.tags[f"{self.beta.line}-stable"] = (
+                PIN if value == "same-digest" else NEXT)
             self.stable = value
         elif field == "status":
             self.status = value
@@ -261,14 +262,14 @@ class CandidateFixture:
     def mapped_rook_objects(self):
         return [call.args[-1] for call in self.maps.call_args_list]
 
-    def _simulate_samples(self, folder):
+    def _simulate_samples(self, folder, stable=""):
         probe = soak.CandidateSoak()
-        probe.client = ("cephadm" if folder.name in ("cephadm", "upgrade")
-                        else "rook")
+        probe.client = "cephadm" if folder.name == "cephadm" else "rook"
         if probe.client == "rook":
             probe.io = self._rook(folder)
         else:
-            self.cephadm = Mock(nodes=["cephadm-0"], image="ceph@" + PIN)
+            self.cephadm = Mock(nodes=["cephadm-0"],
+                                image=stable or "ceph@" + PIN)
             probe.io = soak.Cephadm(self.cephadm)
         probe.fsid = folder.name
         probe.io.inspect = Mock(return_value=(probe.fsid, PIN))
@@ -289,7 +290,7 @@ class CandidateFixture:
         probe.io.write = lambda name: self.objects.setdefault(name, name)
         probe.io.read = self.objects.get
         probe.io.remove = self.objects.pop
-        probe.source = PIN
+        probe.source = NEXT if stable else PIN
         probe.samples = folder / "samples.jsonl"
         probe.baseline = probe.previous = probe._write_and_read()
         clock = Mock(now=0)
@@ -326,6 +327,11 @@ class CandidateFixture:
                 probe.io.inspect.return_value = (probe.fsid, NEXT)
             if self.fault == "restart":
                 probe.io.daemons = {"mon.a": "restarted"}
+            if stable and clock.now >= 1200:
+                if self.fault == "post-upgrade-restart":
+                    probe.io.daemons = {"mon.a": "restarted"}
+                if self.fault == "late-data-loss":
+                    self.objects.pop(probe.baseline[0], None)
             finish_checkpoint()
 
         clock.sleep.side_effect = advance
@@ -351,11 +357,19 @@ class CandidateFixture:
         with patch.object(soak, "time", clock):
             offset = 12000 * (1 + len(self.calls))
             clock.time.side_effect = lambda: offset + clock.now
-            if folder.name == "upgrade":
-                probe.source, probe.start = NEXT, 0
+            if stable:
+                if self.fault == "upgrade":
+                    raise RuntimeError("rolling upgrade failed")
+                # Replace daemons during the rollout, keeping FSID and data.
+                probe.start, clock.now = 0, 600
+                self.cephadm.image = "ceph@" + PIN
+                probe.io.daemons = {"mon.a": "upgraded"}
                 if self.fault == "lost-data":
                     self.objects.pop(probe.baseline[0])
-                return probe.verify_cluster_and_data("ceph@" + PIN, "upgraded")
+                probe.verify_cluster_and_data(self.cephadm.image, "upgraded")
+                clock.now += 1
+                if self.fault == "missing-cephadm":
+                    return
             duration = 300 if self.fault == "short" else 10800
             executor = MagicMock()
             executor.__enter__.return_value.submit.side_effect = submit
@@ -384,6 +398,14 @@ class CandidateFixture:
             del rows[0]["time"]
         elif edit == "wrong-client":
             rows[0]["client"] = "rook"
+        elif edit == "missing-upgrade":
+            rows.pop(0)
+        elif edit == "wrong-source":
+            rows[0]["source"] = PIN
+        elif edit == "new-fsid":
+            rows[1]["fsid"] = "another-cluster"
+        elif edit == "new-baseline":
+            rows[1]["baseline"] = "another-object"
         else:
             field = edit.removeprefix("repeat-")
             rows[1][field] = rows[0][field]
@@ -395,6 +417,8 @@ class CandidateFixture:
         inputs = dict(line="tentacle", image="ceph@" + PIN,
                       stable="ceph@" + NEXT if stable else "",
                       skip_reason="" if stable else "no Stable")
+        if self.fault == "missing-reason":
+            inputs["skip_reason"] = ""
         (folder / "inputs.json").write_text(json.dumps(inputs))
 
         def invoke(argv, check):
@@ -402,17 +426,18 @@ class CandidateFixture:
             self.calls.append(phase)
             if self.fault == phase:
                 raise RuntimeError("fixture or teardown failed")
-            result = "SKIP" if phase == "upgrade" and not stable else "PASS"
             (folder / phase / "output.xml").write_text(
-                f'<robot><suite><test><status status="{result}"/>'
+                '<robot><suite><test><status status="PASS"/>'
                 '</test></suite></robot>')
-            if result == "PASS" and self.fault != f"missing-{phase}":
-                self._simulate_samples(folder / phase)
-                if self.fault == "other-image":
-                    path = folder / phase / "samples.jsonl"
-                    path.write_text(path.read_text().replace(PIN, NEXT))
-                if phase == "cephadm" and edit:
-                    self._edit_cephadm_samples(edit)
+            if phase == "rook" and self.fault == "missing-rook":
+                return
+            source = inputs["stable"] if phase == "cephadm" else ""
+            self._simulate_samples(folder / phase, source)
+            if self.fault == "other-image":
+                path = folder / phase / "samples.jsonl"
+                path.write_text(path.read_text().replace(PIN, NEXT))
+            if phase == "cephadm" and edit:
+                self._edit_cephadm_samples(edit)
 
         options = "--dryrun" if self.fault == "dryrun" else ""
         with (patch.dict(os.environ, ROBOT_OPTIONS=options),

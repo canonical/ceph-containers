@@ -48,7 +48,7 @@ jobs:
         run: |
           test/robot/setup-beta-runner rook
           test/robot/setup-beta-runner cephadm
-      - name: Run Rook, Cephadm and any same-series upgrade in order
+      - name: Soak Rook, then soak Cephadm after any same-series upgrade
         run: |
           # Refresh libvirt and KVM group membership for this process.
           sudo -u "$USER" env "HOME=$HOME" "PATH=$PATH" \
