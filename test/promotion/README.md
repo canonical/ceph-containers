@@ -25,6 +25,9 @@ Open `$out/report.html` or `$out/log.html`. The run also writes
   with simulated Ceph and Skopeo responses.
 - `soak.robot` checks [multi-day Cephadm migration](../robot/stable_soak.md),
   reservation limits, repeated workloads, artifact collection and board retries.
+- `stable_lease.robot` and `stable_host.robot` simulate the weekly controller,
+  Testflinger, SSH and host preparation for three releases. Run only those
+  cases with `test/promotion/run.sh --suite 'Stable Lease' --suite 'Stable Host' --outputdir "$(mktemp -d)"`.
 - `tentacle.robot` exercises the real registry path, including partial
   writes and alias verification. It substitutes GitHub records locally.
 - `edge.robot` and `../robot/tentacle_revision.robot` exercise admission

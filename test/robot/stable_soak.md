@@ -47,40 +47,103 @@ CI runs the same dry run and includes the simulated week in the promotion suite.
 out=$(mktemp -d)
 uvx --from robotframework==7.5.1 robot --dryrun \
   --outputdir "$out/dry" test/robot/stable_soak.robot
-test/promotion/run.sh --suite soak --outputdir "$out/offline"
+test/promotion/run.sh --suite soak --suite 'Stable Host' --suite 'Stable Lease' \
+  --outputdir "$out/offline"
 ```
 
 Open `report.html` or `log.html` in each output directory. The dry run
 checks keyword bindings. The simulation uses a virtual clock and fake
 services. Only a live run exercises Ceph and the guest kernels.
 
-## Use the reservation
+## One weekly reservation for up to three releases
 
-Use an active Ubuntu 24.04 job on `ceph-qa-1` with up to seven days left.
-The controller needs Python 3.10+, `testflinger-cli`, tar, SSH, and a verified
-host key. Set `TESTFLINGER_CLIENT_ID` and `TESTFLINGER_SECRET_KEY` in its
-environment. Set `TESTFLINGER_CLI` if the executable is outside `PATH`.
-The controller keeps these credentials off the runner.
+Provision a dedicated Testflinger machine independently of qualification and
+promotion. Only the provisioner can submit a job to `ceph-qa-1`. Each soak
+starts one service on the same prepared machine. A failed line cannot
+request a replacement or cancel a sibling. The lease expires automatically.
+Promotion consumes evidence without connecting to the machine.
 
-For one release, use a disposable amd64 host with passwordless sudo,
-KVM, 8 CPUs and 24 GiB RAM. The host needs access to the Ubuntu archives, snap store,
-PyPI, LXD images and public registries. The launcher initializes one
-LXD `default` pool on a fresh host. A single host disk is sufficient.
+The handoff key is the **UTC Monday of the booking week**, such as
+`2026-12-14`. Pass that same date to all launches and retries for the run,
+including retries after midnight or a week boundary. The provisioner writes
+`ready/<week>.json` only after preparation and a second live reservation
+check. It contains the week, job UUID, SSH destination, expiry and Robot
+version. Each launcher reads that exact file. A missing or expired record
+stops the launch. The host verifies its job, boot ID, expiry and Robot
+version again before starting the service.
 
-Each of the three VMs gets 2 vCPUs, 6 GiB RAM, a 20 GiB root disk and
-one separate 8 GiB LXD block volume for its OSD. The shared host check
-requires 50 GiB free. The default directory pool uses sparse volumes.
-Allow 84 GiB plus images and reports if the pool reserves the full sizes.
-The fixture checks all three guest disk serials, sizes and usage before
-it gives Cephadm the individual device paths. It never passes through a
-physical disk. Teardown removes the VMs and their three volumes.
+### Controller and access
 
-To share a large reservation, run the launch command once for each release.
-Use the same `JOB`, and change `LINE` and both digests. Host setup runs
-once at a time. Each release has a separate systemd unit, bridge, set
-of guests and result directory. Check aggregate capacity first. Three
-releases use 18 virtual CPUs, 54 GiB of guest RAM and up to 252 GiB of
-guest disks in addition to the host, images and logs.
+Use a trusted Linux controller with Python 3.10+, `testflinger-cli`, tar and
+SSH. Use a dedicated, persistent private state directory. All controller
+invocations must share that directory on storage with working `flock`,
+atomic rename and fsync. A fresh runner workspace loses the weekly claim.
+Mount only the `ready` directory read-only for the launchers. Keep job IDs,
+addresses, private keys, raw output and reports off public Actions logs,
+artifacts and caches. Use an independently verified SSH host key.
+
+Run only reviewed code at a pinned revision on the controller. Keep
+Testflinger credentials (`TESTFLINGER_CLIENT_ID`, `TESTFLINGER_SECRET_KEY`)
+with the provisioner. Set `TESTFLINGER_CLI` if needed. Launchers need SSH
+access but no Testflinger or registry write credentials. Restrict any
+lab-connected runners to trusted workflows. Never run pull request code
+on them. Repository CI runs the offline tests only.
+
+### Book and prepare
+
+The following commands run on the private controller. Only `--book` submits
+a real reservation. Supply the dedicated SSH account and the approved lease
+length in seconds. Plan for provisioning, the full soak, final collection
+and teardown before review. The launcher requires more than four hours and
+ten minutes left to start and accepts at most seven days.
+
+```sh
+STATE="$HOME/.local/state/ceph-rocks-stable"
+OWNER=test/robot/provision_stable.py
+WEEK=$(python3 "$OWNER" "$STATE" --book "${SSH_ACCOUNT:?gh:account or lp:account}" \
+  --seconds "${LEASE_SECONDS:?}") || exit 1
+python3 "$OWNER" "$STATE" --inspect
+```
+
+The controller records the unique request tag before submission, then
+persists the job UUID. Repeating the booking in that UTC week returns the
+same week. A new week's request waits for the old job to be complete or
+cancelled. Retry a confirmed preflight failure such as no online agents.
+If the submission result is uncertain, find the original job by
+the tag in `reservation.json` and recover it with
+`python3 "$OWNER" "$STATE" --adopt "$JOB"`. A different tag is rejected.
+Keep the claim even if provisioning fails. Investigate the existing job
+before any manual recovery.
+
+While the job is queued or provisioning, retry `--inspect` on the recorded
+job. Once active, it prints the job UUID, SSH destination and expiry.
+Verify the host key through the lab and install it in the controller and
+launcher known-hosts files. Run preparation immediately before admitting
+a batch of launches. Repeat it after an interruption or a delay. The
+controller withdraws the handoff if the live check detects cancellation
+or fails. There is no continuous cancellation monitor. If SSH disconnects,
+retry preparation against the same reservation.
+
+```sh
+python3 "$OWNER" "$STATE" --prepare
+READY="$STATE/ready"
+```
+
+The Ubuntu 24.04 amd64 host needs passwordless sudo, KVM, 24 CPU threads,
+64 GiB available RAM and 320 GiB free on the actual LXD default pool.
+These thresholds include headroom for **three concurrent Cephadm clusters**.
+Nine VMs use 18 vCPUs and 54 GiB of guest RAM. Each has a 20 GiB root disk
+and one 8 GiB LXD block volume for its OSD, up to 252 GiB in total. This
+budget does not include additional Kubernetes clusters.
+
+Preparation installs host dependencies, LXD, Rockcraft and the pinned
+Robot environment under a host lock. It initializes a directory pool
+only on a fresh LXD server. The host needs access to the Ubuntu archives,
+snap store, PyPI, LXD images and public registries. Once ready, a retry
+checks the existing marker without repeating installation or demanding
+the original free capacity while guests are running. Each release gets
+its own systemd unit, bridge, VMs, OSD volumes and reports. The fixture
+checks each guest disk before use and removes only its own resources.
 
 Tentacle 20.2.4 needs the same Cephadm Python library as the ROCK.
 The disposable guests use the recipe's signed Launchpad PPA and need
@@ -101,25 +164,30 @@ policy only if the two policy warnings are the only checks and no
 warning is muted. It verifies the monitor map and requires clean health.
 Any legacy client, daemon or ticket warning stops the test.
 
-Set `JOB` to the reservation UUID. Set `LINE` to `tentacle`, `squid` or
-`quincy`. Set `SOURCE_DIGEST` and `ROCK_DIGEST` to the two full
-`sha256:…` **linux/amd64 manifest** digests. Supply a reviewed ROCK
-for this release. The fixture verifies the image identity and version.
-It does not establish Candidate publication history. The upstream version
+### Launch one to three independent soaks
+
+For each eligible release, set `LINE` to `tentacle`, `squid` or `quincy`.
+Use the same `WEEK` and private read-only `READY` directory for each.
+Supply the two full linux/amd64 manifest digests. The upstream version
 must be in the same major and minor series and no newer than the ROCK.
+The fixture verifies image identity and version. Qualification must
+verify Candidate publication history separately.
 
 ```sh
 UPSTREAM="quay.io/ceph/ceph@${SOURCE_DIGEST:?}"
 ROCK="ghcr.io/canonical/ceph@${ROCK_DIGEST:?}"
-python3 test/robot/start_stable.py "${JOB:?}" "${LINE:?}" "$UPSTREAM" "$ROCK"
+python3 test/robot/start_stable.py "${WEEK:?}" "${LINE:?}" "$UPSTREAM" "$ROCK" \
+  --ready "${READY:?}"
 ```
 
-The read-only check prints the SSH destination and UTC expiry from the
-Testflinger receipt. Set `HOST` to the printed `ubuntu@…` destination.
-Verify the SSH fingerprint through the lab before starting.
+The default command checks the private record locally. Add `--start` to
+launch. The private collector can read the same record for SSH and logs.
 
 ```sh
-python3 test/robot/start_stable.py "$JOB" "$LINE" "$UPSTREAM" "$ROCK" --start
+python3 test/robot/start_stable.py "$WEEK" "$LINE" "$UPSTREAM" "$ROCK" \
+  --ready "$READY" --start
+JOB=$(jq -er .job "$READY/$WEEK.json")
+HOST=$(jq -er .host "$READY/$WEEK.json")
 ssh "$HOST" "sudo journalctl -fu ceph-soak-$JOB-$LINE"
 ```
 

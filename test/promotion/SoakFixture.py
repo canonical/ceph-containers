@@ -29,6 +29,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import soak_board as board  # noqa: E402
 import soak_log  # noqa: E402
 import start_stable  # noqa: E402
+import provision_stable  # noqa: E402
 import StableSoak as stable  # noqa: E402
 
 StableSoak = stable.StableSoak
@@ -296,7 +297,7 @@ esac
     def soak_unit_options(self):
         command = start_stable.START.split("\nsystemd-run ", 1)[1]
         args = shlex.split(command.replace("\\\n", " "))
-        return args[:args.index("$dir/venv/bin/python")]
+        return args[:args.index("/var/lib/ceph-soak/host-venv/bin/python")]
 
     @keyword
     def check_lease(self, state, seconds, job="same"):
@@ -309,8 +310,8 @@ esac
                   f"testflinger-cli cancel {cancel}")
         result = dict(job_state=state, provision_status=0,
                       reserve_output=output)
-        with patch.object(start_stable, "time", Mock(time=lambda: 1000)):
-            return start_stable.reservation(self.job, spec, result)
+        with patch("stable_host.time", Mock(time=lambda: 1000)):
+            return provision_stable.reservation(self.job, spec, result)
 
     @keyword
     def three_vms_on_one_lxd_pool(self, fault=""):
