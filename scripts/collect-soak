@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Pull only the Robot evidence from one reserved machine. Keep it private.
+set -euo pipefail
+umask 077
+usage() {
+    echo 'Usage: collect-soak JOB ubuntu@HOST DIRECTORY [--line LINE] [--follow]' >&2
+    exit 2
+}
+(( $# >= 3 )) || usage
+job=$1
+host=$2
+directory=$3
+shift 3
+[[ $job =~ ^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$ ]]
+[[ $host =~ ^ubuntu@[a-zA-Z0-9.-]+$ ]]
+line=
+follow=false
+while (( $# )); do
+    case "$1" in
+        --line)
+            [[ -z $line && ${2:-} =~ ^(tentacle|squid|quincy)$ ]] || usage
+            line=$2
+            shift 2 ;;
+        --follow) follow=true; shift ;;
+        *) usage ;;
+    esac
+done
+job=${job}${line:+-$line}
+mkdir -p "$directory/$job"
+cd "$directory/$job"
+exec 9>.collect.lock
+flock -n 9
+unit=ceph-soak-$job
+options=(-oBatchMode=yes -oStrictHostKeyChecking=yes -oForwardAgent=no
+         -oConnectTimeout=15 -oServerAliveInterval=30 -oServerAliveCountMax=3)
+collect() {
+    # Observe the unit first so that the last transfer includes teardown.
+    ssh "${options[@]}" "$host" systemctl show "$unit.service" \
+        -p ActiveState -p Result -p ExecMainStatus -p InvocationID > .state || return 1
+    # A successful transient unit can disappear before the final transfer.
+    # A new invocation must never overwrite the previous attempt's evidence.
+    local current saved='' match=()
+    current=$(sed -n 's/^InvocationID=//p' .state)
+    if [[ -e unit.txt ]]; then
+        saved=$(sed -n 's/^InvocationID=//p' unit.txt)
+    fi
+    if [[ -n $saved && -n $current && $saved != "$current" ]]; then
+        echo "Different run. Archive $PWD before collecting again." >&2
+        exit 1
+    fi
+    if [[ -z $current && -n $saved ]]; then
+        current=$saved
+        echo "InvocationID=$current" >> .state
+    fi
+    if [[ -n $current ]]; then
+        [[ $current =~ ^[0-9a-f]{32}$ ]] || return 1
+        match=("_SYSTEMD_INVOCATION_ID=$current")
+    fi
+    rsync -rtz --timeout=180 --chmod=F600,D700 --rsync-path='sudo -n rsync' \
+        -e "ssh ${options[*]}" --exclude='*/' \
+        --include='*.json' --include='*.jsonl' --include='*.txt' \
+        --include='commands.log' --include='output.xml' \
+        --include='report.html' --include='log.html' --exclude='*' \
+        "$host:/var/lib/ceph-soak/$job/" ./ || return 1
+    ssh "${options[@]}" "$host" sudo -n journalctl --no-pager \
+        -o short-iso -u "$unit.service" "${match[@]}" > .journal || return 1
+    # A rotated journal can start later than the last successful transfer.
+    if [[ -s runner.log ]] && ! cmp -s -n "$(stat -c %s runner.log)" runner.log .journal; then
+        local previous
+        previous=$(mktemp runner.XXXXXXXX.log) || return 1
+        mv runner.log "$previous" || return 1
+    fi
+    mv .journal runner.log || return 1
+    mv .state unit.txt || return 1
+    date -u +%FT%TZ > last-sync || return 1
+}
+
+while true; do
+    if collect; then
+        if grep -Eq '^ActiveState=(failed|inactive)$' unit.txt &&
+                [[ -e rounds.jsonl || -e output.xml ]]; then
+            shopt -s nullglob
+            sha256sum -- *.json *.jsonl *.txt *.log *.xml *.html > .checksums
+            mv .checksums SHA256SUMS
+            echo "Final copy saved in $PWD"
+            exit 0
+        fi
+        "$follow" || exit 0
+    else
+        "$follow" || exit 1
+        echo "Copy failed. Retrying in five minutes." >&2
+    fi
+    sleep 300
+done

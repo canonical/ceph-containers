@@ -1,6 +1,7 @@
 # Offline release checks
 
-Run from the repository root with Python 3.10 or newer, Go, uv and tar.
+Run from the repository root with Python 3.10 or newer, Go, uv, tar, rsync,
+OpenSSL and curl with S3 signing support as in Ubuntu 24.04 (curl 8.5).
 CI uses the same Robot entry point. These checks use a disposable loopback
 registry and local Actions records. They require no cluster, authentication
 or package write permission.
@@ -28,6 +29,11 @@ Open `$out/report.html` or `$out/log.html`. The run also writes
   data loss, daemon restarts and cleanup between clusters.
 - `upgrade.robot` runs the Cephadm upgrade keyword for all three releases
   with simulated Ceph and Skopeo responses.
+- `soak.robot` checks [multi-day Cephadm migration](../robot/stable_soak.md),
+  reservation limits, repeated workloads, artifact collection and board retries.
+- `stable_lease.robot` and `stable_host.robot` simulate the weekly controller,
+  Testflinger, SSH and host preparation for three releases. Run only those
+  cases with `test/promotion/run.sh --suite 'Stable Lease' --suite 'Stable Host' --outputdir "$(mktemp -d)"`.
 - `tentacle.robot` exercises the real registry path, including partial
   writes and alias verification. It substitutes GitHub records locally.
 - `edge.robot` and `../robot/tentacle_revision.robot` exercise admission

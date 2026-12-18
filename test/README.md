@@ -1,5 +1,8 @@
 # Cephadm multi-node image qualification
 
+Use the [multi-day Testflinger suite](robot/stable_soak.md) to migrate a
+configured upstream cluster to a ROCK and run repeated Candidate workloads.
+
 [`robot/cephadm_smoke.robot`](robot/cephadm_smoke.robot) defines all ten
 scenarios using Robot Framework's native `Given` / `When` / `Then` syntax.
 Robot runs the suite directly; there is no Cucumber dependency or parser.

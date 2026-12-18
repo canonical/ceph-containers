@@ -215,9 +215,10 @@ class CandidateSoak:
                     f"Core daemons restarted or changed at {phase}")
         for name, data in dict([self.baseline, self.previous]).items():
             require(self.io.read(name) == data, f"Data changed for {name}")
-        if self.previous != self.baseline:
-            self.io.remove(self.previous[0])
-        self.previous = self._write_and_read()
+        # Keep the last verified object until a replacement is readable.
+        previous, self.previous = self.previous, self._write_and_read()
+        if previous != self.baseline:
+            self.io.remove(previous[0])
         sample = dict(client=self.client, phase=phase, fsid=fsid,
                       source=self.source, digest=digest,
                       health="HEALTH_OK", baseline=self.baseline[0],
@@ -235,6 +236,7 @@ class CandidateSoak:
     @keyword
     def exercise_the_cluster(self, image):
         completed = 0
+        prefix = "probe-io-" + uuid4().hex
         # Keep the 30-second batches running during slower Cephadm refreshes.
         # Join the checkpoint worker before the final readback or teardown.
         with (self.io.workload_session(),
@@ -255,7 +257,7 @@ class CandidateSoak:
                     checkpoint = worker.submit(
                         self.verify_cluster_and_data, image, f"sample-{due}",
                         completed)
-                result = self.io.workload(self.fsid, self.baseline[0] + "-io")
+                result = self.io.workload(self.fsid, prefix)
                 status = result["status"]
                 require(status["fsid"] == self.fsid, "Cluster ID changed")
                 if self.client == "rook":

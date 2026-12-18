@@ -191,6 +191,8 @@ class Commands:
             worker.join()
 
     def redact(self, text):
+        # An older Ceph CLI can echo the entire admin key on a parse error.
+        text = re.sub(r"(type=key val=)[^\s:]+", r"\1[REDACTED]", text)
         # Service-generated private keys can appear in daemon/monitor logs.
         text = re.sub(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?"
                       r"-----END [A-Z0-9 ]*PRIVATE KEY-----",
@@ -225,6 +227,9 @@ class Commands:
 
 
 class Cluster:
+    vm_root = 15
+    osd_size = 8
+
     def __init__(self, rock, output, image=None, progress=None, *,
                  beta_line=""):
         self.rock = rock
@@ -370,6 +375,39 @@ class Cluster:
                   "--restart=always", "--name", "registry", "-p", "5000:5000",
                   image, timeout=300, label="Starting the fixture registry")
 
+    def create_guests(self):
+        for index, name in enumerate(self.nodes):
+            self.lxc("init", "--vm", self.guest_image, name,
+                     "--network", self.network, "--storage", "default",
+                     "-c", "limits.cpu=2", "-c", "limits.memory=6GiB",
+                     "-d", f"root,size={self.vm_root}GiB", timeout=600,
+                     label=f"Preparing VM {name}")
+            self.instances.append(name)
+            volume = f"{self.prefix}-osd{index}"
+            self.lxc("storage", "volume", "create", "default", volume,
+                     f"size={self.osd_size}GiB", "--type", "block")
+            self.volumes.append(volume)
+            self.lxc("storage", "volume", "attach", "default", volume, name,
+                     f"osd{index}")
+            self.lxc("start", name, label=f"Starting VM {name}")
+
+    def deploy_osds(self):
+        self.ceph("orch", "apply", "osd", "--all-available-devices")
+
+    def prepare_guest(self, name):
+        with self.cmd.activity(f"Waiting for the LXD agent on {name}"):
+            wait_for(f"agent {name}", lambda: self.node(
+                name, "true", timeout=15) == "", timeout=300)
+        self.node(name, "cloud-init", "status", "--wait", timeout=300,
+                  label=f"Waiting for cloud-init on {name}")
+
+    def bootstrap(self, *options):
+        seed = self.nodes[0]
+        self.node(seed, "cephadm", "--image", self.image, "bootstrap",
+                  "--mon-ip", self.ips[seed], "--skip-dashboard",
+                  "--skip-monitoring-stack", *options, timeout=900,
+                  label="Bootstrapping Cephadm")
+
     def provision(self):
         memory = int(next(
             line.split()[1]
@@ -393,27 +431,11 @@ class Cluster:
         for rule in (["-i", self.network, "-j", "ACCEPT"],
                      ["-o", self.network, "-m", "conntrack", "--ctstate",
                       "RELATED,ESTABLISHED", "-j", "ACCEPT"]):
-            self.cmd.run(["iptables", "-I", "FORWARD", *rule])
+            self.cmd.run(["iptables", "-w", "30", "-I", "FORWARD", *rule])
             self.rules.append(rule)
-        for index, name in enumerate(self.nodes):
-            self.lxc("init", "--vm", self.guest_image, name,
-                     "--network", self.network, "--storage", "default",
-                     "-c", "limits.cpu=2", "-c", "limits.memory=6GiB",
-                     "-d", "root,size=15GiB", timeout=600,
-                     label=f"Preparing VM {name}")
-            self.instances.append(name)
-            volume = f"{self.prefix}-osd{index}"
-            self.lxc("storage", "volume", "create", "default", volume,
-                     "size=8GiB", "--type", "block")
-            self.volumes.append(volume)
-            self.lxc("storage", "volume", "attach", "default", volume, name)
-            self.lxc("start", name, label=f"Starting VM {name}")
+        self.create_guests()
         for name in self.nodes:
-            with self.cmd.activity(f"Waiting for the LXD agent on {name}"):
-                wait_for(f"agent {name}", lambda n=name: self.node(
-                    n, "true", timeout=15) == "", timeout=300)
-            self.node(name, "cloud-init", "status", "--wait", timeout=300,
-                      label=f"Waiting for cloud-init on {name}")
+            self.prepare_guest(name)
             routes = json.loads(self.node(name, "ip", "-4", "-j", "route",
                                           "show", "default"))
             self.ips[name] = routes[0]["prefsrc"]
@@ -442,10 +464,7 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
             **self.source_metadata, "image": self.image,
             "manifest_digest": self.image.rpartition("@")[2],
             "nodes": self.ips}, indent=2))
-        self.node(seed, "cephadm", "--image", self.image, "bootstrap",
-                  "--mon-ip", self.ips[seed], "--skip-dashboard",
-                  "--skip-monitoring-stack", timeout=900,
-                  label="Bootstrapping Cephadm")
+        self.bootstrap()
         self.pin_image()
         if self.beta_line == "tentacle":
             self.ceph("config", "set", "mgr",
@@ -475,7 +494,7 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
         self.ceph("config", "set", "osd", "osd_memory_target_autotune",
                   "false")
         self.ceph("config", "set", "osd", "osd_memory_target", str(2 * GIB))
-        self.ceph("orch", "apply", "osd", "--all-available-devices")
+        self.deploy_osds()
         with self.cmd.activity("Waiting for the monitors and managers"):
             self.service_ready("mon", 3)
             self.service_ready("mgr", 2)
@@ -610,7 +629,7 @@ install -d -m 700 /root/.ssh /root/ceph-feature-smoke
             commands.append(["lxc", "storage", "volume", "delete",
                              "default", name])
         for rule in self.rules:
-            commands.append(["iptables", "-D", "FORWARD", *rule])
+            commands.append(["iptables", "-w", "30", "-D", "FORWARD", *rule])
         if self.network_created:
             commands.append(["lxc", "network", "delete", self.network])
         return commands
