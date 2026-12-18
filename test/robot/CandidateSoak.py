@@ -206,7 +206,11 @@ class CandidateSoak:
         fsid, digest = self.io.inspect(phase)
         require(fsid == self.fsid, "Cluster identity changed")
         require(digest == image.split("@")[1], "Running digest changed")
-        if phase != "upgraded":
+        if phase == "upgraded":
+            # The rollout replaces daemons. Keep the Stable probe and FSID,
+            # but detect subsequent restarts against the new Beta containers.
+            self.daemons = self.io.daemons
+        else:
             require(self.io.daemons == self.daemons,
                     f"Core daemons restarted or changed at {phase}")
         for name, data in dict([self.baseline, self.previous]).items():
@@ -216,7 +220,8 @@ class CandidateSoak:
         self.previous = self._write_and_read()
         sample = dict(client=self.client, phase=phase, fsid=fsid,
                       source=self.source, digest=digest,
-                      health="HEALTH_OK", object=self.previous[0])
+                      health="HEALTH_OK", baseline=self.baseline[0],
+                      object=self.previous[0])
         if self.client == "rook":
             sample["acting"] = self.io.placement(sample["object"])
         if phase != "upgraded":

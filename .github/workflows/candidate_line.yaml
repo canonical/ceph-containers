@@ -1,0 +1,147 @@
+name: Shared · Candidate qualification and publication
+
+on:
+  workflow_call:
+    inputs:
+      line:
+        type: string
+        required: true
+      beta_run:
+        type: string
+        default: ''
+      attempt:
+        type: string
+        default: ''
+      dry_run:
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  LINE: ${{ inputs.line }}
+  DRY_RUN: ${{ inputs.dry_run }}
+
+jobs:
+  resolve:
+    if: github.repository == 'canonical/ceph-containers' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      state: ${{ steps.select.outputs.state }}
+      beta_run: ${{ steps.select.outputs.beta_run }}
+      attempt: ${{ steps.select.outputs.attempt }}
+    steps:
+      - &checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - &crane
+        uses: ./.github/actions/setup-crane
+      - id: select
+        name: Compare live tags and find the verified Beta publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BETA_RUN: ${{ inputs.beta_run }}
+          ATTEMPT: ${{ inputs.attempt }}
+        run: python3 -B scripts/plan_candidate.py resolve
+
+  qualify:
+    needs: resolve
+    if: needs.resolve.outputs.state == 'qualify'
+    runs-on: self-hosted-linux-amd64-noble-large
+    timeout-minutes: 540
+    outputs:
+      artifact_id: ${{ steps.report.outputs.artifact-id }}
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - *checkout
+      - *crane
+      - name: Verify the pinned Beta publication and select the Stable baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ needs.resolve.outputs.beta_run }}
+          ATTEMPT: ${{ needs.resolve.outputs.attempt }}
+        run: |
+          mkdir "$RUNNER_TEMP/candidate"
+          python3 -B scripts/candidate.py "$LINE" "$RUN" "$ATTEMPT" "$RUNNER_TEMP/candidate/inputs.json"
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          version: '0.13.10'
+      - name: Prepare the disposable host
+        run: |
+          test/robot/setup-beta-runner rook
+          test/robot/setup-beta-runner cephadm
+      - name: Soak Rook, then soak Cephadm after any same-series upgrade
+        run: |
+          # Refresh libvirt and KVM group membership for this process.
+          sudo -u "$USER" env "HOME=$HOME" "PATH=$PATH" \
+            uv run --no-project --with-requirements test/robot/requirements-cephadm-smoke.txt \
+            python -B test/robot/run_candidate.py "$RUNNER_TEMP/candidate"
+      - id: report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ inputs.line }}-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate
+          if-no-files-found: error
+      - name: Summarize qualification
+        if: always()
+        env:
+          REPORT: ${{ steps.report.outputs.artifact-url }}
+        run: |
+          record="$RUNNER_TEMP/candidate/qualification.json"
+          if test -f "$record"; then
+            jq -r '"### \(.line) Candidate\n\nRook \(.results.rook) · Upgrade \(.results.upgrade) · Cephadm \(.results.cephadm)\n\n\(.skip_reason)"' "$record" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "[Qualification reports]($REPORT)" >> "$GITHUB_STEP_SUMMARY"
+
+  verify:
+    needs: qualify
+    if: inputs.dry_run && needs.qualify.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *crane
+      - name: Recheck the reports and live inputs without publishing
+        env: &evidence
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.qualify.outputs.artifact_id }}
+          QUALIFICATION_ATTEMPT: ${{ needs.qualify.outputs.attempt }}
+        run: python3 -B scripts/promote_candidate.py "$LINE" "$ARTIFACT_ID" "$QUALIFICATION_ATTEMPT"
+
+  publish:
+    needs: [resolve, qualify]
+    if: >-
+      !cancelled() && !inputs.dry_run && github.repository == 'canonical/ceph-containers' &&
+      github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      needs.resolve.result == 'success' && needs.resolve.outputs.state == 'qualify' && needs.qualify.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Serialize the last source check and tag update with the Beta writer.
+    concurrency:
+      group: ceph-${{ inputs.line }}-beta-writer
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    steps:
+      - *checkout
+      - *crane
+      - uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Recheck the reports and publish the verified digest
+        env: *evidence
+        run: python3 -B scripts/promote_candidate.py "$LINE" "$ARTIFACT_ID" "$QUALIFICATION_ATTEMPT" --publish
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ inputs.line }}-candidate-publication-${{ github.run_id }}-${{ github.run_attempt }}
+          path: publication.json
+          if-no-files-found: error

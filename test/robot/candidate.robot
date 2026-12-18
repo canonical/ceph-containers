@@ -24,25 +24,17 @@ Rook Retains Replicated Data Throughout The Soak
     Then Verified Writes And Deletes Cover Three Hours
     [Teardown]    Remove Rook And Check The Host
 
-Cephadm Retains Replicated Data Throughout The Soak
+Cephadm Preserves Data Through Any Upgrade And The Full Beta Soak
     [Tags]    cephadm
-    Given A Healthy Cephadm Cluster With Persistent Data    ${IMAGE}
-    When The Cluster Handles Repeated Creates Overwrites And Deletes
+    Given A Healthy Cephadm Cluster With Persistent Data
+    When Cephadm Reaches The Pinned Beta
+    And The Cluster Handles Repeated Creates Overwrites And Deletes
     Then Verified Writes And Deletes Cover Three Hours
-    [Teardown]    Remove the Cephadm test cluster
-
-A Same-Series Upgrade Preserves Data And Accepts New Writes
-    [Tags]    upgrade
-    Given A Supported Stable Baseline
-    And A Healthy Cephadm Cluster With Persistent Data    ${STABLE}
-    When Upgrade To Pinned Beta    ${IMAGE}
-    Then Cephadm finishes healthy without crashes
-    And Verify Cluster And Data    ${IMAGE}    upgraded
     [Teardown]    Remove the Cephadm test cluster
 
 *** Keywords ***
 A Healthy Cephadm Cluster With Persistent Data
-    [Arguments]    ${source}
+    ${source}=    Set Variable If    $STABLE    ${STABLE}    ${IMAGE}
     Provision Cluster    ${source}    ${EMPTY}    ${OUTPUT DIR}    0    ${LINE}
     Start Scenario
     The three Cephadm hosts are enrolled
@@ -52,6 +44,16 @@ A Healthy Cephadm Cluster With Persistent Data
     Cephadm finishes healthy without crashes
     Seed Persistent Data    cephadm    ${source}    ${OUTPUT DIR}
 
+Cephadm Reaches The Pinned Beta
+    IF    $STABLE
+        Upgrade To Pinned Beta    ${IMAGE}
+        Cephadm finishes healthy without crashes
+        Verify Cluster And Data    ${IMAGE}    upgraded
+    ELSE
+        Should Not Be Empty    ${SKIP_REASON}
+        Log    ${SKIP_REASON}
+    END
+
 The Cluster Handles Repeated Creates Overwrites And Deletes
     ${elapsed}    ${completed}=    Exercise The Cluster    ${IMAGE}
     VAR    ${ELAPSED}    ${elapsed}    scope=TEST
@@ -60,10 +62,3 @@ The Cluster Handles Repeated Creates Overwrites And Deletes
 Verified Writes And Deletes Cover Three Hours
     Should Be True    $ELAPSED >= 10800
     Should Be Equal As Integers    ${COMPLETED}    9000
-
-A Supported Stable Baseline
-    IF    not $STABLE
-        Should Not Be Empty    ${SKIP_REASON}
-        Skip    ${SKIP_REASON}
-    END
-    Should Not Be Equal    ${STABLE}    ${IMAGE}

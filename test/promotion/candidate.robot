@@ -51,6 +51,13 @@ A Supported Stable Image Enables An Upgrade To The Pinned Beta
     And Should Not Be Equal    ${pin}[stable]    ${pin}[image]
     And Should Be Empty    ${pin}[skip_reason]
 
+Stable Already At Beta Requires Only The Direct Beta Soak
+    Given A Published Beta    squid
+    And Change Candidate Input    stable    same-digest
+    When Candidate Inputs Are Resolved
+    Then Should Be Empty    ${pin}[stable]
+    And Should Contain    ${pin}[skip_reason]    Stable already has the Beta digest
+
 Invalid Evidence Or A Failed Stable Lookup Cannot Qualify Candidate
     FOR    ${field}    ${value}    ${reason}    IN
     ...    status      in_progress    Beta run has not finished
@@ -132,7 +139,7 @@ Cephadm Reuses One Pinned Client For The Entire Soak
 An Unfinished Cephadm Checkpoint Stops The Soak Before The Next Checkpoint
     Given A New Candidate Runner    overdue-checkpoint
     When Run Keyword And Expect Error    *Checkpoint at 0s still running at 300s*    Simulate Cluster Sequence
-    Then The Outcomes Should Be    PASS    FAIL    NOT RUN    ${False}
+    Then The Outcomes Should Be    PASS    FAIL    SKIP    ${False}
 
 All Three Rook VMs Cache The Exact Candidate Images
     Given A New Candidate Runner
@@ -141,6 +148,33 @@ All Three Rook VMs Cache The Exact Candidate Images
     FOR    ${node}    IN    beta    beta-m02    beta-m03
         And Should Be True    ($node, "sudo docker pull " + $image) in $pulls
         And Should Be True    ($node, "sudo docker pull docker.io/rook/ceph:v1.19.11") in $pulls
+    END
+
+Quincy Retries Only The Timed Out Rook Pull And Keeps Each Attempt
+    Given A New Candidate Runner    net/http: TLS handshake timeout
+    ${image}    ${pulls}=    When Simulate Candidate Image Preload    quincy    2
+    Then Length Should Be    ${pulls}    8
+    FOR    ${node}    ${count}    IN    beta    3    beta-m02    1    beta-m03    1
+        And Should Be True    $pulls.count(($node, "sudo docker pull " + $image)) == 1
+        And Should Be True    $pulls.count(($node, "sudo docker pull docker.io/rook/ceph:v1.12.8")) == int($count)
+    END
+    ${first}=    And Get File    ${folder}/image-pull-beta-rook.log
+    And Should Contain    ${first}    net/http: TLS handshake timeout
+    And File Should Exist    ${folder}/image-pull-beta-rook-attempt-2.log
+    ${last}=    And Get File    ${folder}/image-pull-beta-rook-attempt-3.log
+    And Should Contain    ${last}    Pull complete
+
+Persistent Timeouts Stop Preload And Permanent Failures Are Never Retried
+    FOR    ${fault}    ${delays}    IN
+    ...    net/http: TLS handshake timeout               ${{[5, 15]}}
+    ...    unauthorized: authentication required        ${{[]}}
+    ...    manifest unknown                             ${{[]}}
+    ...    x509: certificate signed by unknown authority    ${{[]}}
+        Given A New Candidate Runner    ${fault}
+        When Run Keyword And Expect Error    *CalledProcessError*    Simulate Candidate Image Preload    quincy    4
+        ${pulls}    ${waits}=    Then Preload Attempts
+        And Should Be Equal    ${waits}    ${delays}
+        And Should Be True    $pulls.count(("beta", "sudo docker pull docker.io/rook/ceph:v1.12.8")) == 1 + len($delays)
     END
 
 Both Rook Workers Must Follow The Private Clock Before Deployment
@@ -208,6 +242,9 @@ Rook Runs First And Only The Upgrade Can Be Skipped
     Given A New Candidate Runner
     When Simulate Cluster Sequence
     Then The Outcomes Should Be    PASS    PASS    SKIP    ${True}
+    And Should Not Contain    ${record}[evidence]    upgrade
+    And Should Not Be Equal    ${record}[evidence][rook][fsid]    ${record}[evidence][cephadm][fsid]
+    And Should Be Equal As Integers    ${record}[evidence][cephadm][samples]    37
 
 Reused Or Inconsistent Samples Cannot Qualify A Second Cluster
     FOR    ${edit}    ${cause}    IN
@@ -222,7 +259,7 @@ Reused Or Inconsistent Samples Cannot Qualify A Second Cluster
     ...    repeat-cycles     Unexpected cycles
         Given A New Candidate Runner
         When Run Keyword And Expect Error    *${cause}*cephadm evidence*    Simulate Cluster Sequence    edit=${edit}
-        Then The Outcomes Should Be    PASS    FAIL    NOT RUN    ${False}
+        Then The Outcomes Should Be    PASS    FAIL    SKIP    ${False}
     END
 
 A Dry Run Cannot Start Live Qualification
@@ -230,12 +267,20 @@ A Dry Run Cannot Start Live Qualification
     When Run Keyword And Expect Error    *ROBOT_OPTIONS*    Simulate Cluster Sequence    stable
     Then The Outcomes Should Be    NOT RUN    NOT RUN    NOT RUN    ${False}
 
-Passing Robot Reports Without Live Samples Cannot Qualify Candidate
-    FOR    ${phase}    IN    rook    cephadm    upgrade
-        Given A New Candidate Runner    missing-${phase}
-        When Run Keyword And Expect Error    *samples.jsonl*    Simulate Cluster Sequence    stable
-        Then The Evidence Is Missing For    ${phase}
-    END
+A Missing Stable Image Without A Skip Reason Cannot Start A Cluster
+    Given A New Candidate Runner    missing-reason
+    When Run Keyword And Expect Error    *Stable image or a skip reason*    Simulate Cluster Sequence
+    Then The Outcomes Should Be    NOT RUN    NOT RUN    NOT RUN    ${False}
+
+A Passing Rook Report Without Samples Cannot Start Cephadm
+    Given A New Candidate Runner    missing-rook
+    When Run Keyword And Expect Error    *Incomplete rook evidence*    Simulate Cluster Sequence    stable
+    Then The Outcomes Should Be    FAIL    NOT RUN    NOT RUN    ${False}
+
+An Upgrade Readback Alone Cannot Qualify The Cephadm Soak
+    Given A New Candidate Runner    missing-cephadm
+    When Run Keyword And Expect Error    *Incomplete cephadm evidence*    Simulate Cluster Sequence    stable
+    Then The Outcomes Should Be    PASS    FAIL    PASS    ${False}
 
 A Short Soak Or Evidence For Another Digest Cannot Qualify Candidate
     FOR    ${fault}    IN    short    other-image
@@ -244,7 +289,7 @@ A Short Soak Or Evidence For Another Digest Cannot Qualify Candidate
         Then The Outcomes Should Be    FAIL    NOT RUN    NOT RUN    ${False}
     END
 
-Both Soaks And A Successful Upgrade Provide Live Evidence
+The Upgraded Cluster Keeps Its Stable Data For The Full Beta Soak
     Given A New Candidate Runner
     When Simulate Cluster Sequence    stable
     Then The Outcomes Should Be    PASS    PASS    PASS    ${True}
@@ -253,8 +298,42 @@ Both Soaks And A Successful Upgrade Provide Live Evidence
     And Should Be Equal As Integers    ${record}[evidence][rook][cycles]    9000
     And Should Be Equal As Integers    ${record}[evidence][cephadm][cycles]    9000
     And Should Be Equal As Integers    ${record}[evidence][upgrade][samples]    1
-    And Should Be True    $record['evidence']['rook']['last'] < $record['evidence']['cephadm']['first']
-    And Should Be True    $record['evidence']['cephadm']['last'] < $record['evidence']['upgrade']['first']
+    And Should Be Equal As Integers    ${record}[evidence][upgrade][elapsed]    600
+    And Should Be True    $record['evidence']['rook']['last'] < $record['evidence']['upgrade']['first']
+    And Should Be True    $record['evidence']['upgrade']['last'] < $record['evidence']['cephadm']['first']
+    And Should Be Equal    ${record}[evidence][upgrade][fsid]    ${record}[evidence][cephadm][fsid]
+    And Should Be Equal    ${record}[evidence][upgrade][baseline]    ${record}[evidence][cephadm][baseline]
+
+Missing Or Invalid Upgrade Evidence Blocks Qualification
+    FOR    ${edit}    ${reason}    IN
+    ...    missing-upgrade    Unexpected phase
+    ...    wrong-source       Unexpected source
+    ...    same-cluster       Reused cluster
+    ...    overlap            timestamp
+        Given A New Candidate Runner
+        When Run Keyword And Expect Error    *${reason}*upgrade evidence*    Simulate Cluster Sequence    stable    ${edit}
+        Then The Outcomes Should Be    PASS    NOT RUN    FAIL    ${False}
+    END
+
+The Soak Cannot Replace The Upgraded Cluster Or Its Data
+    FOR    ${edit}    ${reason}    IN
+    ...    new-fsid         lost the upgraded cluster
+    ...    new-baseline     lost the upgraded cluster
+    ...    repeat-time      timestamp
+    ...    repeat-object    repeated object
+        Given A New Candidate Runner
+        When Run Keyword And Expect Error    *${reason}*    Simulate Cluster Sequence    stable    ${edit}
+        Then The Outcomes Should Be    PASS    FAIL    PASS    ${False}
+    END
+
+Restarts Or Loss Of The Stable Object During The Beta Soak Fail Qualification
+    FOR    ${fault}    ${reason}    IN
+    ...    post-upgrade-restart    Core daemons restarted
+    ...    late-data-loss          Data changed
+        Given A New Candidate Runner    ${fault}
+        When Run Keyword And Expect Error    *${reason}*    Simulate Cluster Sequence    stable
+        Then The Outcomes Should Be    PASS    FAIL    PASS    ${False}
+    END
 
 A Failed Rook Teardown Prevents Cephadm From Starting
     Given A New Candidate Runner    rook
@@ -265,7 +344,7 @@ An Upgrade Failure Cannot Become A Skip
     FOR    ${fault}    ${reason}    IN    upgrade    failed    lost-data    Data changed
         Given A New Candidate Runner    ${fault}
         When Run Keyword And Expect Error    *${reason}*    Simulate Cluster Sequence    stable
-        Then The Outcomes Should Be    PASS    PASS    FAIL    ${False}
+        Then The Outcomes Should Be    PASS    NOT RUN    FAIL    ${False}
     END
 
 *** Keywords ***
@@ -305,17 +384,17 @@ Read Qualification
     ${report}=    Evaluate    json.loads($raw)    modules=json
     VAR    ${record}    ${report}    scope=TEST
 
-The Evidence Is Missing For
-    [Arguments]    ${phase}
-    Read Qualification
-    Should Be Equal    ${record}[passed]    ${False}
-    Should Be Equal    ${record}[results][${phase}]    FAIL
-
 The Outcomes Should Be
     [Arguments]    ${rook}    ${cephadm}    ${upgrade}    ${passed}
     Read Qualification
     ${phases}=    Observed Phases
     ${expected}=    Create Dictionary    rook=${rook}    cephadm=${cephadm}    upgrade=${upgrade}
-    Should Be Equal    ${phases}    ${{[k for k, v in $expected.items() if v != 'NOT RUN']}}
+    IF    $rook == 'NOT RUN'
+        Should Be Empty    ${phases}
+    ELSE IF    $rook == 'FAIL'
+        Should Be Equal    ${phases}    ${{['rook']}}
+    ELSE
+        Should Be Equal    ${phases}    ${{['rook', 'cephadm']}}
+    END
     Should Be Equal    ${record}[results]    ${expected}
     Should Be Equal    ${record}[passed]    ${passed}
