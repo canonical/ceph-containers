@@ -1,13 +1,13 @@
 *** Settings ***
-Documentation    Exercise the twelve-hour Edge coordinator offline, including dispatch provenance.
+Documentation    Exercise the daily Edge coordinator offline, including dispatch provenance.
 Library          BetaRun.py
 Library          EdgeSchedule.py
 
 *** Test Cases ***
-The Twice Daily Controller Can Dispatch But Cannot Publish Packages
+The Daily Controller Can Dispatch But Cannot Publish Packages
     Given The Edge Workflow
     When The Scheduler Is Inspected
-    Then Should Be Equal    ${workflow}[on][schedule][0][cron]    17 10,22 * * *
+    Then Should Be Equal    ${workflow}[on][schedule]    ${{[dict(cron='17 10 * * *')]}}
     And Should Contain    ${workflow}[concurrency][group]    github.event_name == 'schedule' && 'scheduler'
     And Should Contain    ${workflow}[jobs][promotion-registry-tests][if]    github.event_name != 'schedule'
     And Should Contain    ${scheduler}[if]    github.event_name == 'schedule'
@@ -28,16 +28,24 @@ Each Line Dispatches Its Own Publisher Without New Branch Inputs
         And Should Be Equal    ${result}[record][slot]    2026-12-04T10:17:00+00:00
     END
 
-An Intervening Publication Suppresses A Build Even When The Revision Is Older
+A Push Or Manual Publication At The Previous Daily Slot Suppresses A Build
     FOR    ${event}    IN    push    workflow_dispatch
         Given An Edge Schedule    tentacle
-        And A Published Edge    ${event}
+        And A Published Edge    ${event}    2026-12-03T10:00:00Z    published=2026-12-03T10:17:00Z
         When The Schedule Runs
         Then No Publisher Is Requested    already published by push or manual run
     END
 
+Publications Outside The Previous Daily Window Do Not Suppress A Build
+    FOR    ${published}    IN    2026-12-03T10:16:59Z    2026-12-04T10:17:00Z
+        Given An Edge Schedule    tentacle
+        And A Published Edge    push    2026-12-03T10:00:00Z    published=${published}
+        When The Schedule Runs
+        Then Only The Branch Publisher Is Requested    main
+    END
+
 A Slow Previous Scheduled Publication Cannot Suppress Its Successor
-    FOR    ${origin}    IN    2026-12-03T22:17:00Z    2026-12-03T10:17:00Z
+    FOR    ${origin}    IN    2026-12-03T10:17:00Z    2026-12-02T10:17:00Z
         Given An Edge Schedule    tentacle
         And A Published Edge    workflow_dispatch    ${origin}
         And A Dispatch Record    ${origin}
@@ -60,13 +68,14 @@ An Interrupted Record Upload Does Not Duplicate A Dispatch On Retry
 A Forged Artifact Cannot Reclassify A Manual Publication
     Given An Edge Schedule    tentacle
     And A Published Edge    workflow_dispatch
-    And A Dispatch Record    2026-12-03T22:17:00Z    pull_request
+    And A Dispatch Record    2026-12-03T10:17:00Z    pull_request
     When The Schedule Runs
     Then No Publisher Is Requested    already published by push or manual run
 
-Repeating The Same Slot Does Not Redispatch
+Retrying Twelve Hours Later Does Not Redispatch
     Given An Edge Schedule    tentacle
     And A Dispatch Record    2026-12-04T10:17:00Z
+    And A Late Retry    2026-12-04T22:17:00Z
     When The Schedule Runs
     Then No Publisher Is Requested    already dispatched
 
@@ -74,11 +83,11 @@ A Delayed Schedule Keeps Its Original Window Across A Year Boundary
     Given An Edge Schedule    squid    2027-01-01T00:09:13Z
     When The Schedule Runs
     Then Only The Branch Publisher Is Requested    stable/squid
-    And Should Be Equal    ${result}[artifact]    artifact=edge-dispatch-squid-20261231T2217Z
+    And Should Be Equal    ${result}[artifact]    artifact=edge-dispatch-squid-20261231T1017Z
 
 A Retry Cannot Take Over A Later Slot
     Given An Edge Schedule    squid
-    And A Late Retry    2026-12-04T22:17:00Z
+    And A Late Retry    2026-12-05T10:17:00Z
     When The Schedule Runs
     Then No Publisher Is Requested    skipped stale schedule
 
@@ -91,7 +100,7 @@ Active Builds Suppress Dispatch Only On Their Own Branch
     END
 
 Older Receipts And Finished Builds Without Publication Do Not Suppress Dispatch
-    Given An Edge Schedule    tentacle    2026-12-04T22:19:03Z
+    Given An Edge Schedule    tentacle    2026-12-05T10:19:03Z
     And A Published Edge    push
     And A Build    main    push    completed
     And A Build    main    schedule    in_progress

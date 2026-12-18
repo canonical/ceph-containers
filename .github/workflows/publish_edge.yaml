@@ -2,7 +2,7 @@ name: Release 01 · Publish Edge
 run-name: ${{ github.event_name == 'schedule' && 'Schedule Edge for Tentacle, Squid and Quincy' || format('Publish Edge from {0} ({1})', github.ref_name, github.event_name) }}
 on:
   schedule:
-    - cron: '17 10,22 * * *'  # 15:47 and 03:47 IST
+    - cron: '17 10 * * *'  # 10:17 UTC (15:47 IST)
   push:
     branches: [main]
   workflow_dispatch:

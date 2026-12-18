@@ -3,14 +3,14 @@
 ## Edge admission
 
 [Release 01 · Publish Edge](../.github/workflows/publish_edge.yaml) on
-`main` checks each release at 03:47 and 15:47 IST (22:17 and 10:17 UTC).
+`main` checks each release once a day at 10:17 UTC (15:47 IST).
 It dispatches the publisher on `main` for Tentacle, `stable/squid` for Squid
 and `stable/quincy` for Quincy.
 
-Each release skips its scheduled build if a build is already active or a
-push or manual run published a verified Edge image since the previous slot.
-The scheduler records the runs it dispatches so the previous scheduled
-publication still allows the next build twelve hours later.
+The scheduler skips a release if its branch already has a queued or running
+build. It also skips that release if a push or manual run published a verified
+Edge image in the 24 hours from yesterday's 10:17 UTC slot up to today's slot.
+An image from yesterday's scheduled build does not suppress today's build.
 
 Each publisher tests a timestamped revision before moving Edge. It then
 publishes the inventory as a GitHub prerelease. If the Edge tags split,
@@ -21,7 +21,7 @@ publication failed, retry that job. Beta requires the public receipt.
 
 [Release 02 · Promote Edge to Beta](../.github/workflows/promote_beta.yaml)
 checks all three releases daily at 18:47 IST (13:17 UTC), three hours after
-the afternoon Edge slot. Each release runs
+the daily Edge slot. Each release runs
 [Shared · Beta qualification](../.github/workflows/beta_line.yaml)
 independently. The summary shows the verified Edge digest, current Beta
 digest and decision for each release. When tests run, it also shows both
